@@ -5,8 +5,7 @@
 In-repo specifications live in [`specs/`](specs/README.md):
 
 - [Overview and domain model](specs/README.md)
-- [Users and UX](specs/users-and-ux.md)
-- [Proactiveness and coaching](specs/proactiveness-and-coaching.md)
+- [UX](specs/ux.md)
 - [Architecture and integrations](specs/architecture-and-integrations.md)
 
 They describe the overall intent and desired outcome, not fixed design decisions.
@@ -30,7 +29,7 @@ pnpm screenshots   # retakes the README screenshots into e2e/screenshots/
 | `apps/worker`     | Worker (API) and the per-user Durable Object; `wrangler.jsonc` declares every Cloudflare resource |
 | `packages/shared` | Types and validation shared by both                                                               |
 | `e2e`             | Playwright end-to-end tests (desktop and mobile Chromium)                                         |
-| `specs`           | Product, UX, coaching, and architecture specifications                                            |
+| `specs`           | Product, UX, and architecture specifications                                                      |
 
 After changing `wrangler.jsonc`, run `pnpm --filter @donext/worker types` and commit `worker-configuration.d.ts`.
 
