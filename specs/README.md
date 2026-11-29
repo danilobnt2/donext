@@ -8,7 +8,7 @@ This directory is the canonical, in-repo specification for **Do Next**. These do
 | --- | --- |
 | [users-and-ux.md](./users-and-ux.md) | Target user groups, capped Action Cards UX, core screens, and responsive design |
 | [proactiveness-and-coaching.md](./proactiveness-and-coaching.md) | Psychology-grounded coaching, friction diagnosis, anchor rituals, and the adaptive cadence state machine |
-| [architecture-and-integrations.md](./architecture-and-integrations.md) | `UserStore` SQLite Durable Object, Automerge CRDT, `reconcileAlarm()`, hybrid AI powering model, Remote MCP + OAuth 2.1 + `SEP-3415`, `donext-coach`, and upcoming milestones |
+| [architecture-and-integrations.md](./architecture-and-integrations.md) | `UserStore` SQLite Durable Object, Automerge CRDT, `reconcileAlarm()`, unified MCP-first AI model (`donext-coach` hosted/self-hosted + Remote MCP + OAuth 2.1 + `SEP-3415`), and upcoming milestones |
 
 ## Positioning: Service-as-Software
 

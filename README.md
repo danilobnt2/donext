@@ -50,7 +50,7 @@ Everything runs on Cloudflare with strict per-user isolation.
 - **Frontend**: Preact + Vite app served as static assets by the Worker, with a local Automerge CRDT board persisted in IndexedDB and synced over WebSocket *(PWA shell + Web Push upcoming)*
 - **Worker**: single entry point authenticating requests (OIDC via `orben-auth`, kept isolated from MCP OAuth 2.1), routing to each user's Durable Object, hosting Remote MCP (`2026-07-28`) + OAuth 2.1 (CIMD + DCR) + `SEP-3415` Events, and serving `.ics` feeds
 - **Durable Object (`UserStore`)**: one SQLite-backed Durable Object per user holding the canonical Automerge CRDT board, Action Cards, adaptive cadence state, live WebSocket sync, and per-user Durable Object Alarms (`reconcileAlarm()` multiplexing with jitter and idempotency—no global cron)
-- **Hybrid AI powering**: bundled ultra-low-cost backend inference on fast/mini-class models strictly for bounded Action Cards (pennies/user/month COGS, not a $20/mo second-AI markup), alongside the open Remote MCP + `donext-coach` path driving the same `UserStore` core at `$0` LLM cost to Do Next
+- **Unified MCP-first AI**: all AI coaching runs on the same MCP (`2026-07-28`) + `SEP-3415` surface—by default via hosted `donext-coach` on fast/mini-class models strictly for bounded Action Cards (pennies/user/month COGS, not a $20/mo second-AI markup), or via self-hosted `donext-coach` (`$0` LLM cost to Do Next) and direct Remote MCP assistants (ChatGPT, Claude, Gemini, Grok)
 - **D1** *(when needed)*: minimal cross-user lookup tables (such as opaque `.ics` feed tokens and OAuth metadata), while personal data stays isolated in `UserStore`
 
 ## Specs and design

@@ -1,6 +1,6 @@
 # Architecture and Integrations
 
-Do Next runs on Cloudflare with strict per-user data isolation, local-first board sync, per-user Durable Object Alarms, and a **hybrid AI powering model** built on a single shared tool and event core.
+Do Next runs on Cloudflare with strict per-user data isolation, local-first board sync, per-user Durable Object Alarms, and a **unified MCP-first AI architecture** where both the hosted default coach and external power-user integrations run on the same MCP + `SEP-3415` surface.
 
 ## System Overview
 
@@ -11,9 +11,8 @@ flowchart LR
 
     Worker --> DO["UserStore Durable Object (Per-User SQLite + Automerge + Alarms)"]
 
-    DO -->|Path A: Bundled Mini-Model| MiniLLM["Fast/Mini Inference (Bounded Action Cards)"]
-    Worker -->|Path B: Remote MCP 2026-07-28 + OAuth 2.1 + SEP-3415| ExtClients["ChatGPT / Claude / Gemini / Grok & donext-coach"]
-    ExtClients -->|Tools + Webhook / Poll| Worker
+    Worker <-->|MCP 2026-07-28 + SEP-3415 Events| HostedCoach["Hosted donext-coach (Default: Fast/Mini Models)"]
+    Worker <-->|Remote MCP 2026-07-28 + OAuth 2.1 + SEP-3415| ExtClients["Self-Hosted donext-coach & ChatGPT / Claude / Gemini / Grok"]
 
     DO -.->|Web Push VAPID| Push["User Devices"]
     Worker -.->|Read-only .ics| Cal["Apple / Google / Outlook Calendar"]
@@ -66,36 +65,32 @@ Do Next **never runs a global cron** that scans across all users. All scheduled 
 
 1. **Single reconciliation point**: Every state change that creates, modifies, or cancels a future duty writes to the `scheduled_jobs` SQLite table and calls `reconcileAlarm()`, which queries the earliest pending `next_run_at` (ignoring suppressed jobs when `paused`) and schedules `ctx.storage.setAlarm(target)`.
 2. **Deterministic jitter**: Anchor-window jobs apply bounded per-user jitter (e.g., 0–120 seconds) derived from user ID and window key to prevent thundering herds at top-of-the-hour boundaries.
-3. **Idempotency**: Because Durable Object alarms have at-least-once delivery semantics, every job execution records an idempotency key (e.g., `anchor:2026-11-29:morning` or `cue:<taskId>:<scheduledAt>`) before dispatching side effects (LLM inference, card insertion, push notification, or webhook).
+3. **Idempotency**: Because Durable Object alarms have at-least-once delivery semantics, every job execution records an idempotency key (e.g., `anchor:2026-11-29:morning` or `cue:<taskId>:<scheduledAt>`) before dispatching side effects (`SEP-3415` event emission, push notification, or webhook).
 4. **Self-healing reschedule**: `alarm()` executes all due jobs, updates their next-run timestamps or completion markers, and always calls `reconcileAlarm()` before returning.
 
-## Hybrid AI Powering Model
+## Unified MCP-First AI Powering Model
 
-Both AI powering paths share the **exact same `UserStore` tool and event core** (board reads, validated board mutations, friction history queries, and Action Card drafting/resolution). This guarantees identical invariants, agency guarantees, and UI behavior regardless of which engine powers the cards.
+Do Next exposes **one** AI surface—**MCP (`2026-07-28`) + `SEP-3415` MCP Events**—backed directly by each user's `UserStore`. `UserStore` itself stays deterministic and LLM-free; every coaching agent and external assistant interacts with boards, history, and Action Cards through the exact same MCP tools and events.
 
-### Path A: Primary Zero-Setup Path (Groups 2, 3, and Non-Tinkering Group 1)
+### Core Protocol Surface
 
-- **Mechanism**: Bundled, ultra-low-cost backend inference using fast/mini-class models, invoked strictly for bounded Action Card drafting and 1–3 turn free-response resolution.
-- **Unit economics**: Compact board/history context slices, strict turn and token caps, and structured outputs keep COGS to **pennies per user per month**—avoiding any $20/mo redundant AI subscription markup.
-- **Zero setup**: Works immediately out of the box with no API keys, no external AI accounts, and no connectors.
-- **Provider abstraction**: Inference sits behind a minimal internal adapter so models can be swapped as price/latency improves without touching `UserStore` logic.
-
-### Path B: Open / Power-User Path (Group 1)
-
-Power users who already pay $20+/mo for an AI assistant—or want complete control over their model—can connect directly to the same `UserStore` core via open standards:
-
-1. **Remote MCP (`2026-07-28`)**: Exposed on the `donext` Worker over Streamable HTTP, providing read/write board tools, history queries, and Action Card drafting/resolution tools backed directly by the user's `UserStore`.
-2. **OAuth 2.1 Hosted in `donext` (CIMD + DCR)**:
-   - `donext` acts as its own OAuth 2.1 authorization server for MCP clients, keeping **`orben-auth` isolated** strictly for human SSO.
+1. **MCP (`2026-07-28`)**: Exposes read/write board tools, history queries, and Action Card drafting/resolution tools backed by the user's `UserStore`.
+2. **`SEP-3415` MCP Events (`webhook` + `events/poll`)**: Emits compact domain and cadence events (e.g., anchor ritual due, task rescheduled, friction threshold reached, free-response card awaiting reply) so coaches and external assistants stay proactively aware without polling raw boards.
+3. **OAuth 2.1 Hosted in `donext` (CIMD + DCR)**:
+   - For external Remote MCP clients, `donext` acts as its own OAuth 2.1 authorization server, keeping **`orben-auth` isolated** strictly for human SSO.
    - During MCP authorization, `donext` verifies the user's human session (redirecting through `orben-auth` if not signed in), renders a scoped consent screen, and issues scoped MCP tokens with PKCE (`S256`) and OAuth Protected Resource Metadata (`RFC 9728`).
-   - Supports both **CIMD** (Client ID Metadata Documents) and **DCR** (Dynamic Client Registration) to interoperate smoothly across **ChatGPT, Claude, Gemini, Grok**, and generic MCP clients.
-3. **`SEP-3415` MCP Events (`webhook` + `events/poll`)**:
-   - Enables proactive, background awareness for connected external agents without polling raw boards.
-   - Emits compact domain and cadence events (e.g., anchor ritual due, task rescheduled, friction threshold reached, free-response card awaiting reply) over `webhook` (for cloud/push-capable clients) or `events/poll` (for local or pull-based clients).
-4. **Optional Self-Hosted Companion (`donext-coach`)**:
-   - A free, open-source companion process that power users can run on their own machine or server using their existing LLM subscription, API key, or local model.
-   - Connects to Do Next over Remote MCP + `SEP-3415` (`webhook` or `events/poll`) and drafts/resolves Action Cards into the user's `UserStore`.
-   - Powers the full native Do Next Action Cards UI at **$0 LLM cost to Do Next** (when `donext-coach` is registered as the active card drafter, bundled backend inference is disabled for that user).
+   - Supports both **CIMD** (Client ID Metadata Documents) and **DCR** (Dynamic Client Registration) for broad client interoperability.
+
+### Deployment Modes on the Same MCP Core
+
+- **Hosted `donext-coach` (Default — Groups 2, 3, and Non-Tinkering Group 1)**:
+  - Do Next runs the open-source `donext-coach` agent on fast/mini-class models strictly for bounded Action Cards (background card drafting and 1–3 turn free-response resolution).
+  - Delivers a zero-setup experience out of the box (no API keys, external AI accounts, or connectors) while keeping COGS to **pennies per user per month**—avoiding any $20/mo redundant AI subscription markup.
+- **Self-Hosted `donext-coach` (Power-User Group 1)**:
+  - Power users run the **exact same** free, open-source `donext-coach` on their own machine or server using their existing LLM subscription, API key, or local model, connected over Remote MCP + OAuth 2.1 + `SEP-3415` (`webhook` or `events/poll`).
+  - Powers the full native Do Next Action Cards UI at **$0 LLM cost to Do Next** (when registered as the active coach, the hosted coach is disabled for that user).
+- **Direct AI Assistants (Power-User Group 1)**:
+  - **ChatGPT, Claude, Gemini, Grok**, and any standards-compliant MCP client connect directly to the same Remote MCP + OAuth 2.1 + `SEP-3415` surface.
 
 ## Upcoming Milestones
 
