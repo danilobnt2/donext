@@ -31,7 +31,7 @@ export interface ApiError {
   error: { code: ApiErrorCode; message: string };
 }
 
-export type StoredTodo = {
+export type AutomergeTodo = {
   id: Automerge.ImmutableString;
   title: Automerge.ImmutableString;
   state: Automerge.ImmutableString;
@@ -40,7 +40,7 @@ export type StoredTodo = {
 
 export type BoardDoc = {
   docId: Automerge.ImmutableString;
-  todos: Record<string, StoredTodo>;
+  todos: Record<string, AutomergeTodo>;
 };
 
 export type TitleCheck = { ok: true; title: string } | { ok: false; message: string };
@@ -72,7 +72,16 @@ export function createBoard(docId: string = nextUlid()): {
   return { docId, doc };
 }
 
-function toTodo(item: StoredTodo): Todo {
+function toAutomergeTodo(todo: Todo): AutomergeTodo {
+  return {
+    id: new Automerge.ImmutableString(todo.id),
+    title: new Automerge.ImmutableString(todo.title),
+    state: new Automerge.ImmutableString(todo.state),
+    createdAt: Date.parse(todo.createdAt),
+  };
+}
+
+function fromAutomergeTodo(item: AutomergeTodo): Todo {
   return {
     id: item.id.val,
     title: item.title.val,
@@ -85,7 +94,7 @@ function toTodo(item: StoredTodo): Todo {
 export function listTodos(doc: Automerge.Doc<BoardDoc>): Todo[] {
   return Object.values(doc.todos)
     .sort((a, b) => (a.id.val < b.id.val ? 1 : a.id.val > b.id.val ? -1 : 0))
-    .map(toTodo);
+    .map(fromAutomergeTodo);
 }
 
 /** Validates locally and returns a cloned document with the new To-Do appended. */
@@ -99,16 +108,16 @@ export function addTodo(
   if (Object.keys(doc.todos).length >= TODO_LIMIT) {
     return { ok: false, message: 'This board is full.' };
   }
-  const id = nextUlid(now);
+  const todo: Todo = {
+    id: nextUlid(now),
+    title: checked.title,
+    state: 'new',
+    createdAt: new Date(now).toISOString(),
+  };
   const nextDoc = Automerge.change(Automerge.clone(doc), (draft) => {
-    draft.todos[id] = {
-      id: new Automerge.ImmutableString(id),
-      title: new Automerge.ImmutableString(checked.title),
-      state: new Automerge.ImmutableString('new'),
-      createdAt: now,
-    };
+    draft.todos[todo.id] = toAutomergeTodo(todo);
   });
-  return { ok: true, doc: nextDoc, todo: toTodo(nextDoc.todos[id]!) };
+  return { ok: true, doc: nextDoc, todo };
 }
 
 /** Checks that a candidate Automerge document satisfies the board schema, field rules and cap. */
