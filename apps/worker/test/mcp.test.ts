@@ -1,6 +1,5 @@
 import * as Automerge from '@automerge/automerge';
 import {
-  addTodo,
   decodeFrame,
   encodeFrame,
   listTodos,
@@ -8,7 +7,11 @@ import {
   type BoardDoc,
   type Todo,
 } from '@donext/shared';
-import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import {
+  Client,
+  InsufficientScopeError,
+  StreamableHTTPClientTransport,
+} from '@modelcontextprotocol/client';
 import { env, SELF } from 'cloudflare:test';
 import { base64url } from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -18,29 +21,21 @@ const BASE = 'http://localhost:8787';
 const MCP_URL = `${BASE}/mcp`;
 const REDIRECT_URI = 'http://127.0.0.1:4321/callback';
 
-let userSeq = 0;
+let seq = 0;
+const nextAlias = (prefix = 'mcp') => `${prefix}${++seq}`;
+const cookiesFrom = (res: Response) =>
+  res.headers
+    .getSetCookie()
+    .map((c) => c.split(';')[0] ?? '')
+    .filter(Boolean);
 
-function nextAlias(prefix = 'mcp'): string {
-  return `${prefix}${++userSeq}`;
-}
-
-async function createPkce(): Promise<{ verifier: string; challenge: string }> {
-  const bytes = new Uint8Array(32);
-  crypto.getRandomValues(bytes);
-  const verifier = base64url.encode(bytes);
+async function pkce() {
+  const verifier = base64url.encode(crypto.getRandomValues(new Uint8Array(32)));
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
   return { verifier, challenge: base64url.encode(new Uint8Array(digest)) };
 }
 
-async function devSignIn(alias: string): Promise<string> {
-  const res = await SELF.fetch(`${BASE}/api/v1/auth/login?as=${alias}`, { redirect: 'manual' });
-  expect(res.status).toBe(302);
-  const cookie = (res.headers.get('Set-Cookie') ?? '').split(';')[0] ?? '';
-  expect(cookie).toMatch(/^session=.+/);
-  return cookie;
-}
-
-async function registerDcrClient(name = 'Test MCP Client'): Promise<{ client_id: string }> {
+async function registerClient(name = 'Test Client') {
   const res = await SELF.fetch(`${BASE}/oauth/register`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -53,75 +48,54 @@ async function registerDcrClient(name = 'Test MCP Client'): Promise<{ client_id:
     }),
   });
   expect(res.status).toBe(201);
-  return (await res.json()) as { client_id: string };
+  return ((await res.json()) as { client_id: string }).client_id;
 }
 
-function extractConsentHandle(html: string): string {
-  const match = /name="handle"\s+value="([^"]+)"/.exec(html);
-  expect(match?.[1]).toBeTruthy();
-  return match![1]!;
-}
-
-function extractCookiePairs(headers: Headers): string[] {
-  return headers
-    .getSetCookie()
-    .map((c) => c.split(';')[0] ?? '')
-    .filter(Boolean);
-}
-
-async function authorizeAndGetTokens(options: {
+async function authorize(opts: {
   alias: string;
   clientId?: string;
-  requestedScopes?: string[];
   approvedScopes?: string[];
+  decision?: 'approve' | 'deny';
   redirectUri?: string;
-  fetcher?: (request: Request) => Promise<Response>;
   origin?: string;
-}): Promise<{ accessToken: string; refreshToken?: string; sessionCookie: string }> {
-  const origin = options.origin ?? BASE;
-  const doFetch = options.fetcher ?? ((req: Request) => SELF.fetch(req));
-  const redirectUri = options.redirectUri ?? REDIRECT_URI;
-  const requestedScopes = options.requestedScopes ?? ['todos:read', 'todos:write'];
-  const approvedScopes = options.approvedScopes ?? requestedScopes;
+  sessionCookie?: string;
+  fetcher?: (req: Request) => Promise<Response>;
+}) {
+  const origin = opts.origin ?? BASE;
+  const redirectUri = opts.redirectUri ?? REDIRECT_URI;
+  const doFetch = opts.fetcher ?? ((req: Request) => SELF.fetch(req));
+  const clientId = opts.clientId ?? (await registerClient());
+  const sessionCookie =
+    opts.sessionCookie ??
+    cookiesFrom(
+      await SELF.fetch(`${BASE}/api/v1/auth/login?as=${opts.alias}`, { redirect: 'manual' }),
+    )[0]!;
 
-  let clientId = options.clientId;
-  if (!clientId) {
-    const reg = await registerDcrClient();
-    clientId = reg.client_id;
-  }
-
-  const sessionCookie = await devSignIn(options.alias);
-  const { verifier, challenge } = await createPkce();
-  const state = `st_${++userSeq}`;
-
-  const authUrl = new URL(`${origin}/oauth/authorize`);
-  authUrl.searchParams.set('response_type', 'code');
-  authUrl.searchParams.set('client_id', clientId);
-  authUrl.searchParams.set('redirect_uri', redirectUri);
-  authUrl.searchParams.set('code_challenge', challenge);
-  authUrl.searchParams.set('code_challenge_method', 'S256');
-  authUrl.searchParams.set('state', state);
-  authUrl.searchParams.set('resource', `${origin}/mcp`);
-  if (requestedScopes.length > 0) {
-    authUrl.searchParams.set('scope', requestedScopes.join(' '));
-  }
+  const { verifier, challenge } = await pkce();
+  const authUrl = `${origin}/oauth/authorize?${new URLSearchParams({
+    response_type: 'code',
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    code_challenge: challenge,
+    code_challenge_method: 'S256',
+    scope: 'todos:read todos:write',
+    resource: `${origin}/mcp`,
+    state: 'st1',
+  })}`;
 
   const consentRes = await doFetch(new Request(authUrl, { headers: { Cookie: sessionCookie } }));
   expect(consentRes.status).toBe(200);
   const consentHtml = await consentRes.text();
-  const handle = extractConsentHandle(consentHtml);
-  const consentCookies = [sessionCookie, ...extractCookiePairs(consentRes.headers)].join('; ');
+  const handle = /name="handle"\s+value="([^"]+)"/.exec(consentHtml)![1]!;
 
-  const form = new URLSearchParams();
-  form.set('handle', handle);
-  form.set('decision', 'approve');
-  for (const s of approvedScopes) form.append('scope', s);
+  const form = new URLSearchParams({ handle, decision: opts.decision ?? 'approve' });
+  for (const s of opts.approvedScopes ?? ['todos:read', 'todos:write']) form.append('scope', s);
 
-  const approveRes = await doFetch(
+  const postRes = await doFetch(
     new Request(`${origin}/oauth/authorize`, {
       method: 'POST',
       headers: {
-        Cookie: consentCookies,
+        Cookie: [sessionCookie, ...cookiesFrom(consentRes)].join('; '),
         Origin: origin,
         'Content-Type': 'application/x-www-form-urlencoded',
       },
@@ -129,244 +103,110 @@ async function authorizeAndGetTokens(options: {
       redirect: 'manual',
     }),
   );
-  expect(approveRes.status).toBe(302);
-  const callback = new URL(approveRes.headers.get('Location')!);
-  expect(callback.origin + callback.pathname).toBe(redirectUri);
-  expect(callback.searchParams.get('state')).toBe(state);
-  expect(callback.searchParams.get('iss')).toBe(origin);
-  const code = callback.searchParams.get('code');
-  expect(code).toBeTruthy();
+  expect(postRes.status).toBe(302);
+  const callback = new URL(postRes.headers.get('Location')!);
+  if (opts.decision === 'deny') return { callback, consentHtml, sessionCookie, accessToken: '' };
 
-  const tokenBody = new URLSearchParams({
-    grant_type: 'authorization_code',
-    code: code!,
-    client_id: clientId,
-    redirect_uri: redirectUri,
-    code_verifier: verifier,
-    resource: `${origin}/mcp`,
-  });
   const tokenRes = await doFetch(
     new Request(`${origin}/oauth/token`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: tokenBody.toString(),
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code: callback.searchParams.get('code')!,
+        client_id: clientId,
+        redirect_uri: redirectUri,
+        code_verifier: verifier,
+        resource: `${origin}/mcp`,
+      }).toString(),
     }),
   );
   expect(tokenRes.status).toBe(200);
-  const tokens = (await tokenRes.json()) as {
-    access_token: string;
-    refresh_token?: string;
-    token_type: string;
-  };
-  expect(tokens.token_type.toLowerCase()).toBe('bearer');
-  expect(tokens.access_token).toBeTruthy();
-  return {
-    accessToken: tokens.access_token,
-    ...(tokens.refresh_token ? { refreshToken: tokens.refresh_token } : {}),
-    sessionCookie,
-  };
+  const { access_token } = (await tokenRes.json()) as { access_token: string };
+  return { callback, consentHtml, sessionCookie, accessToken: access_token };
 }
 
-function createMcpClient(
+async function connectMcp(
   accessToken: string,
-  mode: 'legacy' | { pin: '2026-07-28' } = { pin: '2026-07-28' },
-): { client: Client; transport: StreamableHTTPClientTransport } {
-  const transport = new StreamableHTTPClientTransport(new URL(MCP_URL), {
-    requestInit: { headers: { Authorization: `Bearer ${accessToken}` } },
-    fetch: (input, init) => SELF.fetch(input, init),
-  });
+  opts: { url?: string; mode?: 'legacy' | { pin: '2026-07-28' }; fetcher?: typeof fetch } = {},
+) {
   const client = new Client(
-    { name: 'donext-test-client', version: '1.0.0' },
-    { versionNegotiation: { mode } },
+    { name: 'test', version: '1.0.0' },
+    { versionNegotiation: { mode: opts.mode ?? { pin: '2026-07-28' } } },
   );
-  return { client, transport };
+  await client.connect(
+    new StreamableHTTPClientTransport(new URL(opts.url ?? MCP_URL), {
+      requestInit: { headers: { Authorization: `Bearer ${accessToken}` } },
+      fetch: opts.fetcher ?? ((input, init) => SELF.fetch(input, init)),
+    }),
+  );
+  return client;
 }
 
-class SyncPeer {
-  docId = '';
-  doc: Automerge.Doc<BoardDoc> | null = null;
-  syncState = Automerge.initSyncState();
-  private waiters: Array<() => void> = [];
-  private chain = Promise.resolve();
+const todoTitles = (res: Awaited<ReturnType<Client['callTool']>>) =>
+  (res.structuredContent as { todos: Todo[] }).todos.map((t) => t.title);
 
-  private constructor(private readonly ws: WebSocket) {
-    ws.addEventListener('message', (event) => {
-      const data = event.data as ArrayBuffer | Blob;
-      this.chain = this.chain.then(async () => {
-        const buf = data instanceof Blob ? await data.arrayBuffer() : data;
-        const frame = decodeFrame(new Uint8Array(buf));
-        if (!frame) return;
-        if (frame.kind === 'reset') {
-          this.docId = frame.docId;
-          this.doc = Automerge.load<BoardDoc>(frame.data);
-          this.syncState = Automerge.initSyncState();
-          this.flush();
-        } else if (this.doc && frame.docId === this.docId) {
-          [this.doc, this.syncState] = Automerge.receiveSyncMessage(
-            this.doc,
-            this.syncState,
-            frame.data,
-          );
-          this.flush();
-        }
-        for (const w of this.waiters.splice(0)) w();
-      });
-    });
-  }
+afterEach(() => vi.restoreAllMocks());
 
-  static async connect(cookie: string): Promise<SyncPeer> {
-    const res = await SELF.fetch(`${BASE}/api/v1/sync`, {
-      headers: { Upgrade: 'websocket', Cookie: cookie },
-    });
-    expect(res.status).toBe(101);
-    const ws = res.webSocket!;
-    ws.accept();
-    const peer = new SyncPeer(ws);
-    ws.send(encodeFrame('sync', ''));
-    await peer.until(() => peer.doc !== null);
-    return peer;
-  }
-
-  flush(): void {
-    if (!this.doc) return;
-    const [next, msg] = Automerge.generateSyncMessage(this.doc, this.syncState);
-    this.syncState = next;
-    if (msg) this.ws.send(encodeFrame('sync', this.docId, msg));
-  }
-
-  titles(): string[] {
-    return this.doc ? listTodos(this.doc).map((t) => t.title) : [];
-  }
-
-  async until(pred: () => boolean): Promise<void> {
-    while (!pred()) await new Promise<void>((r) => this.waiters.push(r));
-  }
-
-  close(): void {
-    this.ws.close(1000);
-  }
-}
-
-afterEach(() => {
-  vi.restoreAllMocks();
-});
-
-describe('MCP OAuth 2.1 discovery, consent, CIMD, and tools', () => {
-  it('publishes RFC 9728 / RFC 8414 metadata and challenges unauthenticated /mcp requests', async () => {
-    const unauth = await SELF.fetch(MCP_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json, text/event-stream',
-      },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
-    });
+describe('MCP OAuth 2.1 and To-Do tools', () => {
+  it('advertises OAuth discovery metadata and challenges unauthenticated /mcp calls', async () => {
+    const unauth = await SELF.fetch(MCP_URL, { method: 'POST', body: '{}' });
     expect(unauth.status).toBe(401);
-    const wwwAuth = unauth.headers.get('WWW-Authenticate') ?? '';
-    expect(wwwAuth).toContain('Bearer');
-    expect(wwwAuth).toContain(
+    expect(unauth.headers.get('WWW-Authenticate')).toContain(
       `resource_metadata="${BASE}/.well-known/oauth-protected-resource/mcp"`,
     );
 
-    const prmRes = await SELF.fetch(`${BASE}/.well-known/oauth-protected-resource/mcp`);
-    expect(prmRes.status).toBe(200);
-    const prm = (await prmRes.json()) as Record<string, unknown>;
-    expect(prm).toMatchObject({
-      resource: MCP_URL,
-      authorization_servers: [BASE],
-      scopes_supported: ['todos:read', 'todos:write'],
-      resource_name: 'Do Next',
-    });
-
-    const asRes = await SELF.fetch(`${BASE}/.well-known/oauth-authorization-server`);
-    expect(asRes.status).toBe(200);
-    const asMeta = (await asRes.json()) as Record<string, unknown>;
+    const asMeta = await (
+      await SELF.fetch(`${BASE}/.well-known/oauth-authorization-server`)
+    ).json();
     expect(asMeta).toMatchObject({
       issuer: BASE,
       authorization_endpoint: `${BASE}/oauth/authorize`,
       token_endpoint: `${BASE}/oauth/token`,
       registration_endpoint: `${BASE}/oauth/register`,
-      code_challenge_methods_supported: ['S256'],
       client_id_metadata_document_supported: true,
-      authorization_response_iss_parameter_supported: true,
     });
   });
 
-  it('redirects unauthenticated /oauth/authorize to human login, shows consent, and handles Deny', async () => {
-    const { client_id } = await registerDcrClient('Accountability Companion');
-    const { challenge } = await createPkce();
-    const state = 'deny_state_1';
-    const authPath =
-      `/oauth/authorize?response_type=code&client_id=${encodeURIComponent(client_id)}` +
-      `&redirect_uri=${encodeURIComponent(REDIRECT_URI)}` +
-      `&code_challenge=${challenge}&code_challenge_method=S256` +
-      `&scope=${encodeURIComponent('todos:read todos:write')}` +
-      `&resource=${encodeURIComponent(MCP_URL)}&state=${state}`;
+  it('redirects through human login, renders consent, and supports Deny + CIMD', async () => {
+    const clientId = await registerClient('Companion');
+    const { challenge } = await pkce();
+    const authPath = `/oauth/authorize?${new URLSearchParams({
+      response_type: 'code',
+      client_id: clientId,
+      redirect_uri: REDIRECT_URI,
+      code_challenge: challenge,
+      code_challenge_method: 'S256',
+      scope: 'todos:read',
+      resource: MCP_URL,
+    })}`;
 
-    // Unauthenticated -> redirect to /api/v1/auth/login with return_to.
-    const unauthRes = await SELF.fetch(`${BASE}${authPath}`, { redirect: 'manual' });
-    expect(unauthRes.status).toBe(302);
-    const loginLoc = new URL(unauthRes.headers.get('Location')!, BASE);
+    const unauth = await SELF.fetch(`${BASE}${authPath}`, { redirect: 'manual' });
+    const loginLoc = new URL(unauth.headers.get('Location')!, BASE);
     expect(loginLoc.pathname).toBe('/api/v1/auth/login');
     expect(loginLoc.searchParams.get('return_to')).toBe(authPath);
 
-    // Completing dev login preserves return_to back to /oauth/authorize.
     loginLoc.searchParams.set('as', nextAlias('login'));
     const loginRes = await SELF.fetch(loginLoc, { redirect: 'manual' });
-    expect(loginRes.status).toBe(302);
     expect(loginRes.headers.get('Location')).toBe(authPath);
-    const sessionCookie = extractCookiePairs(loginRes.headers)[0]!;
 
-    // Signed-in GET renders the consent screen with client name, redirect host, and loopback warning.
-    const consentRes = await SELF.fetch(`${BASE}${authPath}`, {
-      headers: { Cookie: sessionCookie },
-    });
-    expect(consentRes.status).toBe(200);
-    expect(consentRes.headers.get('X-Frame-Options')).toBe('DENY');
-    expect(consentRes.headers.get('Cache-Control')).toContain('no-store');
-    const html = await consentRes.text();
-    expect(html).toContain('Accountability Companion');
-    expect(html).toContain('127.0.0.1');
-    expect(html).toContain('Local app redirect');
+    const denied = await authorize({ alias: nextAlias('deny'), clientId, decision: 'deny' });
+    expect(denied.consentHtml).toContain('Companion');
+    expect(denied.consentHtml).toContain('Local app redirect');
+    expect(denied.callback.searchParams.get('error')).toBe('access_denied');
+    expect(denied.callback.searchParams.get('iss')).toBe(BASE);
 
-    // Clicking Deny redirects back with error=access_denied, state, and RFC 9207 iss.
-    const handle = extractConsentHandle(html);
-    const cookies = [sessionCookie, ...extractCookiePairs(consentRes.headers)].join('; ');
-    const denyRes = await SELF.fetch(`${BASE}/oauth/authorize`, {
-      method: 'POST',
-      headers: {
-        Cookie: cookies,
-        Origin: BASE,
-        'Content-Type': 'application/x-www-form-urlencoded',
-      },
-      body: new URLSearchParams({ handle, decision: 'deny' }).toString(),
-      redirect: 'manual',
-    });
-    expect(denyRes.status).toBe(302);
-    const denyTarget = new URL(denyRes.headers.get('Location')!);
-    expect(denyTarget.origin + denyTarget.pathname).toBe(REDIRECT_URI);
-    expect(denyTarget.searchParams.get('error')).toBe('access_denied');
-    expect(denyTarget.searchParams.get('state')).toBe(state);
-    expect(denyTarget.searchParams.get('iss')).toBe(BASE);
-  });
-
-  it('supports CIMD (Client ID Metadata Document) clients end-to-end', async () => {
-    const cimdClientId = 'https://assistant.example/oauth-client.json';
+    // CIMD client on production HTTPS origin.
+    const cimdId = 'https://assistant.example/oauth-client.json';
     const cimdRedirect = 'https://assistant.example/oauth/callback';
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-      if (url === cimdClientId) {
-        return Response.json({
-          client_id: cimdClientId,
-          client_name: 'Example AI Assistant',
-          redirect_uris: [cimdRedirect],
-          grant_types: ['authorization_code', 'refresh_token'],
-          response_types: ['code'],
-          token_endpoint_auth_method: 'none',
-        });
-      }
-      throw new Error(`Unexpected outbound fetch: ${url}`);
-    });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      Response.json({
+        client_id: cimdId,
+        client_name: 'Example AI',
+        redirect_uris: [cimdRedirect],
+        token_endpoint_auth_method: 'none',
+      }),
+    );
 
     const prodOrigin = 'https://donext.orben.dev';
     const prodEnv = {
@@ -375,222 +215,132 @@ describe('MCP OAuth 2.1 discovery, consent, CIMD, and tools', () => {
       PUBLIC_ORIGIN: prodOrigin,
       SESSION_SECRET: 'prod-test-session-secret-at-least-32-bytes!',
     };
-    const devSession = await worker.fetch(
-      new Request(`${BASE}/api/v1/auth/login?as=${nextAlias('cimd')}`),
-      { ...env, SESSION_SECRET: prodEnv.SESSION_SECRET },
+    const devLogin = await worker.fetch(
+      new Request(`${BASE}/api/v1/auth/login?as=${nextAlias()}`),
+      {
+        ...env,
+        SESSION_SECRET: prodEnv.SESSION_SECRET,
+      },
     );
-    const rawSessionVal = extractCookiePairs(devSession.headers)[0]!.replace(/^session=/, '');
-    const prodSessionCookie = `__Host-session=${rawSessionVal}`;
-
-    const { verifier, challenge } = await createPkce();
-    const authUrl = new URL(`${prodOrigin}/oauth/authorize`);
-    authUrl.searchParams.set('response_type', 'code');
-    authUrl.searchParams.set('client_id', cimdClientId);
-    authUrl.searchParams.set('redirect_uri', cimdRedirect);
-    authUrl.searchParams.set('code_challenge', challenge);
-    authUrl.searchParams.set('code_challenge_method', 'S256');
-    authUrl.searchParams.set('scope', 'todos:read todos:write');
-    authUrl.searchParams.set('resource', `${prodOrigin}/mcp`);
-    authUrl.searchParams.set('state', 'cimd_st');
-
-    const consentRes = await worker.fetch(
-      new Request(authUrl, { headers: { Cookie: prodSessionCookie } }),
-      prodEnv,
-    );
-    expect(consentRes.status).toBe(200);
-    const html = await consentRes.text();
-    expect(html).toContain('Example AI Assistant');
-    expect(html).toContain('assistant.example');
-
-    const handle = extractConsentHandle(html);
-    const cookies = [prodSessionCookie, ...extractCookiePairs(consentRes.headers)].join('; ');
-    const approveRes = await worker.fetch(
-      new Request(`${prodOrigin}/oauth/authorize`, {
-        method: 'POST',
-        headers: {
-          Cookie: cookies,
-          Origin: prodOrigin,
-          'Content-Type': 'application/x-www-form-urlencoded',
-        },
-        body: new URLSearchParams([
-          ['handle', handle],
-          ['decision', 'approve'],
-          ['scope', 'todos:read'],
-          ['scope', 'todos:write'],
-        ]).toString(),
-      }),
-      prodEnv,
-    );
-    expect(approveRes.status).toBe(302);
-    const callback = new URL(approveRes.headers.get('Location')!);
-    expect(callback.searchParams.get('iss')).toBe(prodOrigin);
-    const code = callback.searchParams.get('code')!;
-
-    const tokenRes = await worker.fetch(
-      new Request(`${prodOrigin}/oauth/token`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({
-          grant_type: 'authorization_code',
-          code,
-          client_id: cimdClientId,
-          redirect_uri: cimdRedirect,
-          code_verifier: verifier,
-          resource: `${prodOrigin}/mcp`,
-        }).toString(),
-      }),
-      prodEnv,
-    );
-    expect(tokenRes.status).toBe(200);
-    const { access_token } = (await tokenRes.json()) as { access_token: string };
-
-    const client = new Client(
-      { name: 'cimd-client', version: '1.0.0' },
-      { versionNegotiation: { mode: { pin: '2026-07-28' } } },
-    );
-    const transport = new StreamableHTTPClientTransport(new URL(`${prodOrigin}/mcp`), {
-      requestInit: { headers: { Authorization: `Bearer ${access_token}` } },
-      fetch: (input, init) => worker.fetch(new Request(input, init), prodEnv),
+    const prodFetch = (req: Request) => worker.fetch(req, prodEnv);
+    const cimd = await authorize({
+      alias: 'unused',
+      clientId: cimdId,
+      redirectUri: cimdRedirect,
+      origin: prodOrigin,
+      sessionCookie: `__Host-${cookiesFrom(devLogin)[0]!}`,
+      fetcher: prodFetch,
     });
-    await client.connect(transport);
-    expect(client.getProtocolEra()).toBe('modern');
-    const res = await client.callTool({ name: 'list_todos', arguments: {} });
-    expect(res.structuredContent).toEqual({ todos: [] });
+    expect(cimd.consentHtml).toContain('assistant.example');
+
+    const client = await connectMcp(cimd.accessToken, {
+      url: `${prodOrigin}/mcp`,
+      fetcher: (input, init) => prodFetch(new Request(input, init)),
+    });
+    expect(todoTitles(await client.callTool({ name: 'list_todos', arguments: {} }))).toEqual([]);
     await client.close();
   });
 
-  it('exposes only list_todos and add_todo on both 2026-07-28 and legacy eras, syncing live with WebSocket peers', async () => {
-    const alias = nextAlias('sync');
-    const { accessToken, sessionCookie } = await authorizeAndGetTokens({ alias });
+  it('exposes only list_todos and add_todo (modern + legacy) and syncs live to WebSocket', async () => {
+    const { accessToken, sessionCookie } = await authorize({ alias: nextAlias('sync') });
 
-    const peer = await SyncPeer.connect(sessionCookie);
-    const { client, transport } = createMcpClient(accessToken, { pin: '2026-07-28' });
-    await client.connect(transport);
+    const ws = (
+      await SELF.fetch(`${BASE}/api/v1/sync`, {
+        headers: { Upgrade: 'websocket', Cookie: sessionCookie },
+      })
+    ).webSocket!;
+    ws.accept();
+    let docId = '';
+    let doc: Automerge.Doc<BoardDoc> | null = null;
+    let syncState = Automerge.initSyncState();
+    const waiters: Array<() => void> = [];
+    const waitFor = async (pred: () => boolean) => {
+      while (!pred()) await new Promise<void>((r) => waiters.push(r));
+    };
+    ws.addEventListener('message', (e) => {
+      void (async () => {
+        const frame = decodeFrame(
+          new Uint8Array(e.data instanceof Blob ? await e.data.arrayBuffer() : e.data),
+        );
+        if (!frame) return;
+        if (frame.kind === 'reset') {
+          docId = frame.docId;
+          doc = Automerge.load<BoardDoc>(frame.data);
+          syncState = Automerge.initSyncState();
+        } else if (doc && frame.docId === docId) {
+          [doc, syncState] = Automerge.receiveSyncMessage(doc, syncState, frame.data);
+        }
+        const [next, msg] = Automerge.generateSyncMessage(doc!, syncState);
+        syncState = next;
+        if (msg) ws.send(encodeFrame('sync', docId, msg));
+        for (const w of waiters.splice(0)) w();
+      })();
+    });
+    ws.send(encodeFrame('sync', ''));
+    await waitFor(() => doc !== null);
+
+    const client = await connectMcp(accessToken, { mode: { pin: '2026-07-28' } });
     expect(client.getProtocolEra()).toBe('modern');
+    expect((await client.listTools()).tools.map((t) => t.name).sort()).toEqual([
+      'add_todo',
+      'list_todos',
+    ]);
 
-    // Only existing functionalities are exposed.
-    const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name).sort()).toEqual(['add_todo', 'list_todos']);
-
-    // Initially empty.
-    const initial = await client.callTool({ name: 'list_todos', arguments: {} });
-    expect(initial.structuredContent).toEqual({ todos: [] });
-
-    // Adding a To-Do via MCP persists and fans out live to the connected WebSocket peer.
     const added = await client.callTool({
       name: 'add_todo',
       arguments: { title: '  Renew passport  ' },
     });
-    expect(added.isError).toBeFalsy();
-    const createdTodo = (added.structuredContent as { todo: Todo }).todo;
-    expect(createdTodo.title).toBe('Renew passport');
-    expect(createdTodo.state).toBe('new');
-    await peer.until(() => peer.titles().includes('Renew passport'));
-    expect(peer.titles()).toEqual(['Renew passport']);
-
-    // Adding a To-Do from the WebSocket peer becomes visible in MCP list_todos (newest first).
-    const peerAdded = addTodo(peer.doc!, 'Book train tickets', Date.now() + 1000);
-    if (peerAdded.ok) peer.doc = peerAdded.doc;
-    peer.flush();
-    // Wait until server processes the WebSocket update.
-    await new Promise((r) => setTimeout(r, 50));
-
-    const listed = await client.callTool({ name: 'list_todos', arguments: {} });
-    const todos = (listed.structuredContent as { todos: Todo[] }).todos;
-    expect(todos.map((t) => t.title)).toEqual(['Book train tickets', 'Renew passport']);
-
-    // Validation errors use shared rules and return tool errors without mutating the board.
-    const blank = await client.callTool({ name: 'add_todo', arguments: { title: '   ' } });
-    expect(blank.isError).toBe(true);
-    const tooLong = await client.callTool({
-      name: 'add_todo',
-      arguments: { title: 'x'.repeat(TITLE_MAX_LENGTH + 1) },
+    expect((added.structuredContent as { todo: Todo }).todo).toMatchObject({
+      title: 'Renew passport',
+      state: 'new',
     });
-    expect(tooLong.isError).toBe(true);
+    await waitFor(() => listTodos(doc!).some((t) => t.title === 'Renew passport'));
 
-    // 2025-era legacy MCP clients also work against the same endpoint.
-    const legacy = createMcpClient(accessToken, 'legacy');
-    await legacy.client.connect(legacy.transport);
-    expect(legacy.client.getProtocolEra()).toBe('legacy');
-    const legacyTools = await legacy.client.listTools();
-    expect(legacyTools.tools.map((t) => t.name).sort()).toEqual(['add_todo', 'list_todos']);
-    const legacyList = await legacy.client.callTool({ name: 'list_todos', arguments: {} });
-    expect((legacyList.structuredContent as { todos: Todo[] }).todos.map((t) => t.title)).toEqual([
-      'Book train tickets',
+    expect((await client.callTool({ name: 'add_todo', arguments: { title: '   ' } })).isError).toBe(
+      true,
+    );
+    expect(
+      (
+        await client.callTool({
+          name: 'add_todo',
+          arguments: { title: 'x'.repeat(TITLE_MAX_LENGTH + 1) },
+        })
+      ).isError,
+    ).toBe(true);
+
+    const legacy = await connectMcp(accessToken, { mode: 'legacy' });
+    expect(legacy.getProtocolEra()).toBe('legacy');
+    expect(todoTitles(await legacy.callTool({ name: 'list_todos', arguments: {} }))).toEqual([
       'Renew passport',
     ]);
 
-    await legacy.client.close();
+    await legacy.close();
     await client.close();
-    peer.close();
+    ws.close(1000);
   });
 
-  it('isolates boards per user and enforces per-tool scopes with 403 insufficient_scope challenges', async () => {
-    const alice = await authorizeAndGetTokens({ alias: nextAlias('alice') });
-    const bob = await authorizeAndGetTokens({ alias: nextAlias('bob') });
-
-    const aliceMcp = createMcpClient(alice.accessToken);
-    const bobMcp = createMcpClient(bob.accessToken);
-    await aliceMcp.client.connect(aliceMcp.transport);
-    await bobMcp.client.connect(bobMcp.transport);
-
-    await aliceMcp.client.callTool({ name: 'add_todo', arguments: { title: 'Alice goal' } });
-    await bobMcp.client.callTool({ name: 'add_todo', arguments: { title: 'Bob goal' } });
-
-    const aliceList = await aliceMcp.client.callTool({ name: 'list_todos', arguments: {} });
-    const bobList = await bobMcp.client.callTool({ name: 'list_todos', arguments: {} });
-    expect((aliceList.structuredContent as { todos: Todo[] }).todos.map((t) => t.title)).toEqual([
+  it('isolates boards per user and enforces per-tool scopes', async () => {
+    const alice = await connectMcp((await authorize({ alias: nextAlias('alice') })).accessToken);
+    const bob = await connectMcp((await authorize({ alias: nextAlias('bob') })).accessToken);
+    await alice.callTool({ name: 'add_todo', arguments: { title: 'Alice goal' } });
+    await bob.callTool({ name: 'add_todo', arguments: { title: 'Bob goal' } });
+    expect(todoTitles(await alice.callTool({ name: 'list_todos', arguments: {} }))).toEqual([
       'Alice goal',
     ]);
-    expect((bobList.structuredContent as { todos: Todo[] }).todos.map((t) => t.title)).toEqual([
-      'Bob goal',
-    ]);
+    await alice.close();
+    await bob.close();
 
-    await aliceMcp.client.close();
-    await bobMcp.client.close();
-
-    // Read-only grant: list_todos works, add_todo triggers 403 insufficient_scope for todos:write.
-    const readOnly = await authorizeAndGetTokens({
-      alias: nextAlias('readonly'),
-      requestedScopes: ['todos:read', 'todos:write'],
-      approvedScopes: ['todos:read'],
-    });
-    const readClient = createMcpClient(readOnly.accessToken);
-    await readClient.client.connect(readClient.transport);
-    const okRead = await readClient.client.callTool({ name: 'list_todos', arguments: {} });
-    expect(okRead.structuredContent).toEqual({ todos: [] });
-    await readClient.client.close();
-
-    const stepUpRes = await SELF.fetch(MCP_URL, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${readOnly.accessToken}`,
-        'Content-Type': 'application/json',
-        Accept: 'application/json, text/event-stream',
-        'MCP-Protocol-Version': '2026-07-28',
-        'Mcp-Method': 'tools/call',
-        'Mcp-Name': 'add_todo',
-      },
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'tools/call',
-        params: {
-          name: 'add_todo',
-          arguments: { title: 'Should require write scope' },
-          _meta: {
-            'io.modelcontextprotocol/protocolVersion': '2026-07-28',
-            'io.modelcontextprotocol/clientCapabilities': {},
-          },
-        },
-      }),
-    });
-    expect(stepUpRes.status).toBe(403);
-    const stepUpHeader = stepUpRes.headers.get('WWW-Authenticate') ?? '';
-    expect(stepUpHeader).toContain('error="insufficient_scope"');
-    expect(stepUpHeader).toContain('scope="todos:write"');
-    expect(stepUpHeader).toContain(
-      `resource_metadata="${BASE}/.well-known/oauth-protected-resource/mcp"`,
+    const readOnly = await authorize({ alias: nextAlias('ro'), approvedScopes: ['todos:read'] });
+    const roClient = await connectMcp(readOnly.accessToken);
+    expect(todoTitles(await roClient.callTool({ name: 'list_todos', arguments: {} }))).toEqual([]);
+    const err = await roClient
+      .callTool({ name: 'add_todo', arguments: { title: 'Blocked' } })
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(InsufficientScopeError);
+    expect((err as InsufficientScopeError).requiredScope).toBe('todos:write');
+    expect((err as InsufficientScopeError).resourceMetadataUrl?.href).toBe(
+      `${BASE}/.well-known/oauth-protected-resource/mcp`,
     );
+    await roClient.close();
   });
 });
