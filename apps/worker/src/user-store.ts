@@ -1,10 +1,13 @@
 import * as Automerge from '@automerge/automerge';
 import {
+  addTodo as addTodoToDoc,
   applyValidatedSync,
   createBoard,
   decodeFrame,
   encodeFrame,
+  listTodos as listTodosFromDoc,
   type BoardDoc,
+  type Todo,
 } from '@donext/shared';
 import { DurableObject } from 'cloudflare:workers';
 
@@ -71,6 +74,23 @@ export class UserStore extends DurableObject<Env> {
   override webSocketClose(ws: WebSocket, code: number, reason: string): void {
     if (code === 1000 || (code >= 3000 && code <= 4999)) ws.close(code, reason);
     else ws.close();
+  }
+
+  /** Returns every To-Do on this user's board, newest first. */
+  listTodos(): Todo[] {
+    return listTodosFromDoc(this.doc);
+  }
+
+  /** Appends a validated To-Do to the canonical board and broadcasts it to connected peers. */
+  addTodo(title: unknown): { ok: true; todo: Todo } | { ok: false; message: string } {
+    const res = addTodoToDoc(this.doc, title);
+    if (!res.ok) return { ok: false, message: res.message };
+    this.doc = res.doc;
+    this.persist();
+    for (const peer of this.ctx.getWebSockets()) {
+      this.flush(peer, this.syncStates.get(peer) ?? Automerge.initSyncState());
+    }
+    return { ok: true, todo: res.todo };
   }
 
   /** Wipes the active document and its CRDT history, rotating `docId` for every device. */

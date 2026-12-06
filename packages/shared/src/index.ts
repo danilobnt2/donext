@@ -89,7 +89,7 @@ export function addTodo(
   doc: Automerge.Doc<BoardDoc>,
   inputTitle: unknown,
   now: number = Date.now(),
-): { ok: true; doc: Automerge.Doc<BoardDoc> } | { ok: false; message: string } {
+): { ok: true; doc: Automerge.Doc<BoardDoc>; todo: Todo } | { ok: false; message: string } {
   const checked = checkTitle(inputTitle);
   if (!checked.ok) return checked;
   if (Object.keys(doc.todos).length >= TODO_LIMIT) {
@@ -104,7 +104,13 @@ export function addTodo(
       createdAt: now,
     };
   });
-  return { ok: true, doc: nextDoc };
+  const todo: Todo = {
+    id,
+    title: checked.title,
+    state: 'new',
+    createdAt: new Date(now).toISOString(),
+  };
+  return { ok: true, doc: nextDoc, todo };
 }
 
 /** Checks that a candidate Automerge document satisfies the board schema, field rules and cap. */
