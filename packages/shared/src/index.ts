@@ -72,16 +72,20 @@ export function createBoard(docId: string = nextUlid()): {
   return { docId, doc };
 }
 
+function toTodo(item: StoredTodo): Todo {
+  return {
+    id: item.id.val,
+    title: item.title.val,
+    state: item.state.val as TodoState,
+    createdAt: new Date(item.createdAt).toISOString(),
+  };
+}
+
 /** Reads every To-Do from the document, newest first. */
 export function listTodos(doc: Automerge.Doc<BoardDoc>): Todo[] {
   return Object.values(doc.todos)
     .sort((a, b) => (a.id.val < b.id.val ? 1 : a.id.val > b.id.val ? -1 : 0))
-    .map((item) => ({
-      id: item.id.val,
-      title: item.title.val,
-      state: item.state.val as TodoState,
-      createdAt: new Date(item.createdAt).toISOString(),
-    }));
+    .map(toTodo);
 }
 
 /** Validates locally and returns a cloned document with the new To-Do appended. */
@@ -104,13 +108,7 @@ export function addTodo(
       createdAt: now,
     };
   });
-  const todo: Todo = {
-    id,
-    title: checked.title,
-    state: 'new',
-    createdAt: new Date(now).toISOString(),
-  };
-  return { ok: true, doc: nextDoc, todo };
+  return { ok: true, doc: nextDoc, todo: toTodo(nextDoc.todos[id]!) };
 }
 
 /** Checks that a candidate Automerge document satisfies the board schema, field rules and cap. */
