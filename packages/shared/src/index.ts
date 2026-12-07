@@ -16,6 +16,15 @@ export interface ApiError {
   error: { code: ApiErrorCode; message: string };
 }
 
+export interface OAuthConsentDetails {
+  handle: string;
+  clientName: string;
+  clientDomain?: string;
+  redirectHost: string;
+  redirectIsLoopback: boolean;
+  scopes: string[];
+}
+
 export type Frame = { kind: 'sync' | 'reset'; docId: string; data: Uint8Array };
 
 export function encodeFrame(kind: Frame['kind'], docId: string, data?: Uint8Array): Uint8Array {
