@@ -7,13 +7,14 @@
   "name": "donext-dev",
   "main": "src/index.ts",
   "compatibility_date": "2026-10-01",
+  "compatibility_flags": ["global_fetch_strictly_public"],
   "workers_dev": false,
   "preview_urls": false,
   "observability": { "enabled": true },
   "assets": {
     "directory": "../web/dist",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*"],
+    "run_worker_first": ["/api/*", "/mcp", "/mcp/*", "/.well-known/*", "/oauth/*"],
   },
   "exports": {
     "UserStore": { "type": "durable-object", "storage": "sqlite" },
@@ -21,9 +22,11 @@
   "durable_objects": {
     "bindings": [{ "name": "USER_STORE", "class_name": "UserStore" }],
   },
+  "kv_namespaces": [{ "binding": "OAUTH_KV" }],
   "vars": {
     "ENVIRONMENT": "development",
     "GIT_SHA": "dev",
+    "PUBLIC_ORIGIN": "http://localhost:8787",
     "OIDC_ISSUER": "",
     "OIDC_CLIENT_ID": "",
   },
@@ -34,9 +37,11 @@
       "durable_objects": {
         "bindings": [{ "name": "USER_STORE", "class_name": "UserStore" }],
       },
+      "kv_namespaces": [{ "binding": "OAUTH_KV" }],
       "vars": {
         "ENVIRONMENT": "staging",
         "GIT_SHA": "unknown",
+        "PUBLIC_ORIGIN": "https://donext-staging.orben.dev",
         "OIDC_ISSUER": "https://auth.orben.dev",
         "OIDC_CLIENT_ID": "donext",
       },
@@ -47,9 +52,11 @@
       "durable_objects": {
         "bindings": [{ "name": "USER_STORE", "class_name": "UserStore" }],
       },
+      "kv_namespaces": [{ "binding": "OAUTH_KV" }],
       "vars": {
         "ENVIRONMENT": "production",
         "GIT_SHA": "unknown",
+        "PUBLIC_ORIGIN": "https://donext.orben.dev",
         "OIDC_ISSUER": "https://auth.orben.dev",
         "OIDC_CLIENT_ID": "donext",
       },

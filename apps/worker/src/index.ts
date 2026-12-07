@@ -1,6 +1,9 @@
+import OAuthProvider, { type OAuthHelpers } from '@cloudflare/workers-oauth-provider';
 import type { ApiError, ApiErrorCode, AuthUser } from '@donext/shared';
 import { SignJWT, base64url, jwtVerify } from 'jose';
 import * as oidc from 'openid-client';
+import { MCP_SCOPES, mcpApiHandler, OAUTH_SCOPES_SUPPORTED } from './mcp';
+import { handleOAuthAuthorize, type OAuthWorkerEnv } from './oauth-consent';
 
 export { UserStore } from './user-store';
 
@@ -8,10 +11,15 @@ const SESSION_MAX_AGE = 30 * 24 * 60 * 60;
 const OIDC_MAX_AGE = 10 * 60;
 const DEV_SESSION_SECRET = 'dev-only-session-secret-32-bytes!';
 const DEV_USER_RE = /^[a-z0-9_-]{1,32}$/i;
+const MAX_RETURN_TO_LENGTH = 2048;
 
-export type WorkerEnv = Env & { OIDC_CLIENT_SECRET?: string; SESSION_SECRET?: string };
+export type WorkerEnv = Env & {
+  OAUTH_PROVIDER?: OAuthHelpers;
+  OIDC_CLIENT_SECRET?: string;
+  SESSION_SECRET?: string;
+};
 
-export default {
+const defaultHandler: ExportedHandler<WorkerEnv> = {
   async fetch(request, env): Promise<Response> {
     const url = new URL(request.url);
     const { pathname } = url;
@@ -62,13 +70,73 @@ export default {
       return Response.json(await env.USER_STORE.getByName(user.id).resetBoard());
     }
 
+    if (pathname === '/oauth/authorize' && env.OAUTH_PROVIDER) {
+      const user = await getAuthenticatedUser(request, env);
+      return handleOAuthAuthorize(request, url, env as OAuthWorkerEnv, user);
+    }
+
     return apiError(404, 'not_found', 'No such endpoint.');
+  },
+};
+
+let cachedOrigin = '';
+let cachedProvider: OAuthProvider<WorkerEnv> | null = null;
+
+function getOAuthProvider(request: Request, env: WorkerEnv): OAuthProvider<WorkerEnv> {
+  const origin = resolveOrigin(request, env);
+  if (cachedProvider && cachedOrigin === origin) return cachedProvider;
+  cachedOrigin = origin;
+  cachedProvider = new OAuthProvider<WorkerEnv>({
+    apiRoute: '/mcp',
+    apiHandler: mcpApiHandler,
+    defaultHandler,
+    authorizeEndpoint: '/oauth/authorize',
+    tokenEndpoint: '/oauth/token',
+    clientRegistrationEndpoint: '/oauth/register',
+    scopesSupported: [...OAUTH_SCOPES_SUPPORTED],
+    requiredScopes: [...MCP_SCOPES],
+    clientIdMetadataDocumentEnabled: true,
+    resourceMetadata: {
+      resource: `${origin}/mcp`,
+      authorization_servers: [origin],
+      resource_name: 'Do Next',
+    },
+  });
+  return cachedProvider;
+}
+
+function resolveOrigin(request: Request, env: WorkerEnv): string {
+  if (env.ENVIRONMENT === 'development') {
+    const url = new URL(request.url);
+    if (
+      url.protocol === 'http:' &&
+      (url.hostname === 'localhost' || url.hostname === '127.0.0.1')
+    ) {
+      return url.origin;
+    }
+  }
+  return env.PUBLIC_ORIGIN || 'http://localhost:8787';
+}
+
+const fallbackCtx = {
+  waitUntil() {},
+  passThroughOnException() {},
+  props: {},
+} as unknown as ExecutionContext;
+
+export default {
+  fetch(request: Request, env: WorkerEnv, ctx?: ExecutionContext): Promise<Response> {
+    const reqEnv: WorkerEnv = { ...env };
+    delete reqEnv.OAUTH_PROVIDER;
+    return getOAuthProvider(request, reqEnv).fetch(request, reqEnv, ctx ?? fallbackCtx);
   },
 } satisfies ExportedHandler<WorkerEnv>;
 
 async function handleLogin(url: URL, env: WorkerEnv): Promise<Response> {
   const key = sessionKey(env);
   if (!key) return new Response('SESSION_SECRET is not configured.', { status: 500 });
+
+  const returnTo = sanitizeReturnTo(url.searchParams.get('return_to'));
 
   if (!env.OIDC_ISSUER && env.ENVIRONMENT === 'development') {
     const raw = url.searchParams.get('as') ?? 'dev';
@@ -81,7 +149,7 @@ async function handleLogin(url: URL, env: WorkerEnv): Promise<Response> {
       },
       key,
     );
-    return redirect('/', [setCookie('session', token, url, SESSION_MAX_AGE)]);
+    return redirect(returnTo, [setCookie('session', token, url, SESSION_MAX_AGE)]);
   }
 
   if (!env.OIDC_ISSUER || !env.OIDC_CLIENT_ID) {
@@ -99,8 +167,9 @@ async function handleLogin(url: URL, env: WorkerEnv): Promise<Response> {
     code_challenge_method: 'S256',
     prompt: 'select_account',
   });
+  const encodedReturnTo = returnTo === '/' ? '' : `:${encodeURIComponent(returnTo)}`;
   return redirect(redirectTo.href, [
-    setCookie('oidc', `${state}:${codeVerifier}`, url, OIDC_MAX_AGE),
+    setCookie('oidc', `${state}:${codeVerifier}${encodedReturnTo}`, url, OIDC_MAX_AGE),
   ]);
 }
 
@@ -136,7 +205,7 @@ async function handleCallback(request: Request, url: URL, env: WorkerEnv): Promi
     return new Response('Auth is not configured.', { status: 500 });
   }
 
-  const [expectedState = '', codeVerifier = ''] = (
+  const [expectedState = '', codeVerifier = '', rawReturnTo = ''] = (
     readCookie(request, cookieName('oidc', url)) ?? ''
   ).split(':');
   if (
@@ -146,6 +215,15 @@ async function handleCallback(request: Request, url: URL, env: WorkerEnv): Promi
     url.searchParams.get('state') !== expectedState
   ) {
     return apiError(400, 'bad_request', 'Invalid OAuth callback state.', [clearOidc]);
+  }
+
+  let returnTo = '/';
+  if (rawReturnTo) {
+    try {
+      returnTo = sanitizeReturnTo(decodeURIComponent(rawReturnTo));
+    } catch {
+      returnTo = '/';
+    }
   }
 
   try {
@@ -167,10 +245,20 @@ async function handleCallback(request: Request, url: URL, env: WorkerEnv): Promi
       { id: base64url.encode(new Uint8Array(digest)), email, name },
       key,
     );
-    return redirect('/', [clearOidc, setCookie('session', token, url, SESSION_MAX_AGE)]);
+    return redirect(returnTo, [clearOidc, setCookie('session', token, url, SESSION_MAX_AGE)]);
   } catch {
     return apiError(401, 'unauthorized', 'Authentication failed.', [clearOidc]);
   }
+}
+
+function sanitizeReturnTo(raw: string | null): string {
+  if (!raw || raw.length > MAX_RETURN_TO_LENGTH) return '/';
+  if (!raw.startsWith('/') || raw.startsWith('//') || raw.includes('\\')) return '/';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return '/';
+  }
+  return raw;
 }
 
 function discoverOidc(env: WorkerEnv): Promise<oidc.Configuration> {
