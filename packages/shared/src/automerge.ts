@@ -1,6 +1,6 @@
 import * as Automerge from '@automerge/automerge/slim';
 import { monotonicFactory } from 'ulid';
-import { checkTitle, TODO_LIMIT, type Todo, type TodoState } from './todo';
+import { checkTitle, TODO_LIMIT, TODO_STATES, type Todo, type TodoState } from './todo';
 
 export type AutomergeTodo = {
   id: Automerge.ImmutableString;
@@ -15,7 +15,7 @@ export type BoardDoc = {
 };
 
 const ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
-const STATES = new Set<string>(['new', 'active', 'pending', 'done']);
+const STATES = new Set<string>(TODO_STATES);
 const nextUlid = monotonicFactory();
 
 /** Creates a fresh, history-free Automerge board document with a new `docId`. */

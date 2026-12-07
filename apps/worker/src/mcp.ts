@@ -1,5 +1,5 @@
 import type { OAuthResourceContext } from '@cloudflare/workers-oauth-provider';
-import { TITLE_MAX_LENGTH } from '@donext/shared';
+import { TITLE_MAX_LENGTH, todoSchema } from '@donext/shared';
 import {
   createMcpHandler,
   getOAuthProtectedResourceMetadataUrl,
@@ -15,13 +15,6 @@ export const OAUTH_SCOPES_SUPPORTED = [...MCP_SCOPES, 'offline_access'] as const
 export interface McpAuthProps {
   userId: string;
 }
-
-const todoSchema = z.object({
-  id: z.string(),
-  title: z.string(),
-  state: z.enum(['new', 'active', 'pending', 'done']),
-  createdAt: z.string(),
-});
 
 export const mcpApiHandler = {
   fetch(request: Request, env: Env, rawCtx: ExecutionContext): Promise<Response> {

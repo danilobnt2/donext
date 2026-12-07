@@ -1,17 +1,23 @@
+import * as z from 'zod';
+
 /** Longest To-Do title accepted, in characters (Unicode code points). */
 export const TITLE_MAX_LENGTH = 500;
 
 /** Most To-Dos one board can hold. */
 export const TODO_LIMIT = 10_000;
 
-export type TodoState = 'new' | 'active' | 'pending' | 'done';
+export const TODO_STATES = ['new', 'active', 'pending', 'done'] as const;
 
-export interface Todo {
-  id: string;
-  title: string;
-  state: TodoState;
-  createdAt: string;
-}
+export const todoStateSchema = /*#__PURE__*/ z.enum(TODO_STATES);
+export type TodoState = z.infer<typeof todoStateSchema>;
+
+export const todoSchema = /*#__PURE__*/ z.object({
+  id: /*#__PURE__*/ z.string(),
+  title: /*#__PURE__*/ z.string(),
+  state: todoStateSchema,
+  createdAt: /*#__PURE__*/ z.string(),
+});
+export type Todo = z.infer<typeof todoSchema>;
 
 export type TitleCheck = { ok: true; title: string } | { ok: false; message: string };
 
