@@ -58,6 +58,7 @@ async function authorize(opts: {
   decision?: 'approve' | 'deny';
   redirectUri?: string;
   origin?: string;
+  postOrigin?: string;
   sessionCookie?: string;
   fetcher?: (req: Request) => Promise<Response>;
 }) {
@@ -85,6 +86,8 @@ async function authorize(opts: {
 
   const consentRes = await doFetch(new Request(authUrl, { headers: { Cookie: sessionCookie } }));
   expect(consentRes.status).toBe(200);
+  expect(consentRes.headers.get('Referrer-Policy')).toBe('same-origin');
+  expect(consentRes.headers.get('Content-Security-Policy')).not.toContain('form-action');
   const consentHtml = await consentRes.text();
   const handle = /name="handle"\s+value="([^"]+)"/.exec(consentHtml)![1]!;
 
@@ -96,7 +99,7 @@ async function authorize(opts: {
       method: 'POST',
       headers: {
         Cookie: [sessionCookie, ...cookiesFrom(consentRes)].join('; '),
-        Origin: origin,
+        Origin: opts.postOrigin ?? origin,
         'Content-Type': 'application/x-www-form-urlencoded',
       },
       body: form.toString(),
@@ -190,11 +193,22 @@ describe('MCP OAuth 2.1 and To-Do tools', () => {
     const loginRes = await SELF.fetch(loginLoc, { redirect: 'manual' });
     expect(loginRes.headers.get('Location')).toBe(authPath);
 
-    const denied = await authorize({ alias: nextAlias('deny'), clientId, decision: 'deny' });
+    const denied = await authorize({
+      alias: nextAlias('deny'),
+      clientId,
+      decision: 'deny',
+      postOrigin: 'null',
+    });
     expect(denied.consentHtml).toContain('Companion');
     expect(denied.consentHtml).toContain('Local app redirect');
     expect(denied.callback.searchParams.get('error')).toBe('access_denied');
     expect(denied.callback.searchParams.get('iss')).toBe(BASE);
+
+    const crossOrigin = await SELF.fetch(`${BASE}/oauth/authorize`, {
+      method: 'POST',
+      headers: { Origin: 'https://evil.example' },
+    });
+    expect(crossOrigin.status).toBe(403);
 
     // CIMD client on production HTTPS origin.
     const cimdId = 'https://assistant.example/oauth-client.json';

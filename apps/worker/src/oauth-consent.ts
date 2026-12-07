@@ -80,10 +80,10 @@ async function handleAuthorizeGet(
   const scopesToShow = details.scope.length > 0 ? details.scope : [...MCP_SCOPES];
   const consent = await oauth.beginConsent(authRequest);
   consent.headers.set('Content-Type', 'text/html; charset=utf-8');
-  consent.headers.set('Referrer-Policy', 'no-referrer');
+  consent.headers.set('Referrer-Policy', 'same-origin');
   consent.headers.set(
     'Content-Security-Policy',
-    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+    "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
   );
 
   return new Response(renderConsentPage(user, details, scopesToShow, consent.handle), {
@@ -99,7 +99,9 @@ async function handleAuthorizePost(
   user: AuthUser | null,
 ): Promise<Response> {
   const origin = request.headers.get('Origin');
-  if (origin !== null && origin !== url.origin) {
+  // Safari/WebKit webviews may send `Origin: null` on form POSTs; CSRF is enforced by
+  // the single-use consent handle bound to the browser's __Host- consent cookie.
+  if (origin !== null && origin !== 'null' && origin !== url.origin) {
     return new Response('Forbidden.', { status: 403 });
   }
   if (!user) {
