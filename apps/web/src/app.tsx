@@ -1,7 +1,6 @@
 import { checkTitle, type AuthUser, type Todo, type TodoState } from '@donext/shared';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { BoardClient, clearCachedBoard } from './board-client';
-import { OAuthConsent } from './consent';
 
 const STATE_LABELS: Record<TodoState, string> = {
   new: 'New',
@@ -11,7 +10,6 @@ const STATE_LABELS: Record<TodoState, string> = {
 };
 
 export function App() {
-  const isAuthorize = location.pathname === '/oauth/authorize';
   const [user, setUser] = useState<AuthUser | null | undefined>(undefined);
   const [authError, setAuthError] = useState<string | null>(null);
   const [todos, setTodos] = useState<Todo[] | null>(null);
@@ -47,7 +45,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (!user || isAuthorize) return;
+    if (!user) return;
     setTodos(null);
     setLoadError(null);
     const client = new BoardClient(user.id, setTodos, setLoadError);
@@ -57,7 +55,7 @@ export function App() {
       client.stop();
       clientRef.current = null;
     };
-  }, [user?.id, isAuthorize]);
+  }, [user?.id]);
 
   async function onSubmit(event: Event) {
     event.preventDefault();
@@ -122,25 +120,14 @@ export function App() {
             </button>
           )}
         </div>
-        <p class="lead">
-          {isAuthorize
-            ? 'Review the permissions requested for your Do Next board.'
-            : 'To-Dos are outcomes you want to reach.'}
-        </p>
+        <p class="lead">To-Dos are outcomes you want to reach.</p>
       </header>
 
       {user === undefined && <p class="muted">Loading…</p>}
 
       {user === null && (
         <section class="sign-in" aria-label="Sign in">
-          <a
-            class="gsi-material-button"
-            href={
-              isAuthorize
-                ? `/api/v1/auth/login?return_to=${encodeURIComponent(location.pathname + location.search)}`
-                : '/api/v1/auth/login'
-            }
-          >
+          <a class="gsi-material-button" href="/api/v1/auth/login">
             <span class="gsi-material-button-state" aria-hidden="true" />
             <span class="gsi-material-button-content-wrapper">
               <span class="gsi-material-button-icon" aria-hidden="true">
@@ -174,9 +161,7 @@ export function App() {
         </section>
       )}
 
-      {user && isAuthorize && <OAuthConsent user={user} />}
-
-      {user && !isAuthorize && (
+      {user && (
         <>
           <form class="new-todo" onSubmit={onSubmit} noValidate>
             <label for="title">New To-Do</label>

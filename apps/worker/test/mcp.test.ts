@@ -5,7 +5,6 @@ import {
   listTodos,
   TITLE_MAX_LENGTH,
   type BoardDoc,
-  type OAuthConsentDetails,
   type Todo,
 } from '@donext/shared';
 import {
@@ -73,7 +72,7 @@ async function authorize(opts: {
     )[0]!;
 
   const { verifier, challenge } = await pkce();
-  const consentUrl = `${origin}/api/v1/oauth/consent?${new URLSearchParams({
+  const authUrl = `${origin}/oauth/authorize?${new URLSearchParams({
     response_type: 'code',
     client_id: clientId,
     redirect_uri: redirectUri,
@@ -84,29 +83,29 @@ async function authorize(opts: {
     state: 'st1',
   })}`;
 
-  const consentRes = await doFetch(new Request(consentUrl, { headers: { Cookie: sessionCookie } }));
+  const consentRes = await doFetch(new Request(authUrl, { headers: { Cookie: sessionCookie } }));
   expect(consentRes.status).toBe(200);
-  const consent = (await consentRes.json()) as OAuthConsentDetails;
+  const consentHtml = await consentRes.text();
+  const handle = /name="handle"\s+value="([^"]+)"/.exec(consentHtml)![1]!;
+
+  const form = new URLSearchParams({ handle, decision: opts.decision ?? 'approve' });
+  for (const s of opts.approvedScopes ?? ['todos:read', 'todos:write']) form.append('scope', s);
 
   const postRes = await doFetch(
-    new Request(`${origin}/api/v1/oauth/consent`, {
+    new Request(`${origin}/oauth/authorize`, {
       method: 'POST',
       headers: {
         Cookie: [sessionCookie, ...cookiesFrom(consentRes)].join('; '),
         Origin: origin,
-        'Content-Type': 'application/json',
+        'Content-Type': 'application/x-www-form-urlencoded',
       },
-      body: JSON.stringify({
-        handle: consent.handle,
-        decision: opts.decision ?? 'approve',
-        scopes: opts.approvedScopes ?? ['todos:read', 'todos:write'],
-      }),
+      body: form.toString(),
+      redirect: 'manual',
     }),
   );
-  expect(postRes.status).toBe(200);
-  const { redirectTo } = (await postRes.json()) as { redirectTo: string };
-  const callback = new URL(redirectTo);
-  if (opts.decision === 'deny') return { callback, consent, sessionCookie, accessToken: '' };
+  expect(postRes.status).toBe(302);
+  const callback = new URL(postRes.headers.get('Location')!);
+  if (opts.decision === 'deny') return { callback, consentHtml, sessionCookie, accessToken: '' };
 
   const tokenRes = await doFetch(
     new Request(`${origin}/oauth/token`, {
@@ -124,7 +123,7 @@ async function authorize(opts: {
   );
   expect(tokenRes.status).toBe(200);
   const { access_token } = (await tokenRes.json()) as { access_token: string };
-  return { callback, consent, sessionCookie, accessToken: access_token };
+  return { callback, consentHtml, sessionCookie, accessToken: access_token };
 }
 
 async function connectMcp(
@@ -169,10 +168,10 @@ describe('MCP OAuth 2.1 and To-Do tools', () => {
     });
   });
 
-  it('requires sign-in on /api/v1/oauth/consent, preserves return_to, and supports Deny + CIMD', async () => {
+  it('redirects through human login, renders consent, and supports Deny + CIMD', async () => {
     const clientId = await registerClient('Companion');
     const { challenge } = await pkce();
-    const query = new URLSearchParams({
+    const authPath = `/oauth/authorize?${new URLSearchParams({
       response_type: 'code',
       client_id: clientId,
       redirect_uri: REDIRECT_URI,
@@ -180,23 +179,20 @@ describe('MCP OAuth 2.1 and To-Do tools', () => {
       code_challenge_method: 'S256',
       scope: 'todos:read',
       resource: MCP_URL,
-    }).toString();
+    })}`;
 
-    expect((await SELF.fetch(`${BASE}/api/v1/oauth/consent?${query}`)).status).toBe(401);
+    const unauth = await SELF.fetch(`${BASE}${authPath}`, { redirect: 'manual' });
+    const loginLoc = new URL(unauth.headers.get('Location')!, BASE);
+    expect(loginLoc.pathname).toBe('/api/v1/auth/login');
+    expect(loginLoc.searchParams.get('return_to')).toBe(authPath);
 
-    const returnTo = `/oauth/authorize?${query}`;
-    const loginRes = await SELF.fetch(
-      `${BASE}/api/v1/auth/login?as=${nextAlias('login')}&return_to=${encodeURIComponent(returnTo)}`,
-      { redirect: 'manual' },
-    );
-    expect(loginRes.headers.get('Location')).toBe(returnTo);
+    loginLoc.searchParams.set('as', nextAlias('login'));
+    const loginRes = await SELF.fetch(loginLoc, { redirect: 'manual' });
+    expect(loginRes.headers.get('Location')).toBe(authPath);
 
     const denied = await authorize({ alias: nextAlias('deny'), clientId, decision: 'deny' });
-    expect(denied.consent).toMatchObject({
-      clientName: 'Companion',
-      redirectHost: '127.0.0.1',
-      redirectIsLoopback: true,
-    });
+    expect(denied.consentHtml).toContain('Companion');
+    expect(denied.consentHtml).toContain('Local app redirect');
     expect(denied.callback.searchParams.get('error')).toBe('access_denied');
     expect(denied.callback.searchParams.get('iss')).toBe(BASE);
 
@@ -235,11 +231,7 @@ describe('MCP OAuth 2.1 and To-Do tools', () => {
       sessionCookie: `__Host-${cookiesFrom(devLogin)[0]!}`,
       fetcher: prodFetch,
     });
-    expect(cimd.consent).toMatchObject({
-      clientName: 'Example AI',
-      clientDomain: 'assistant.example',
-      redirectIsLoopback: false,
-    });
+    expect(cimd.consentHtml).toContain('assistant.example');
 
     const client = await connectMcp(cimd.accessToken, {
       url: `${prodOrigin}/mcp`,

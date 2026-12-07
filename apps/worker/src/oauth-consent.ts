@@ -4,7 +4,8 @@ import {
   CimdFetchError,
   type OAuthHelpers,
 } from '@cloudflare/workers-oauth-provider';
-import type { ApiError, AuthUser, OAuthConsentDetails } from '@donext/shared';
+import type { AuthUser } from '@donext/shared';
+import { renderConsentPage } from './consent-page';
 import { MCP_SCOPES, OAUTH_SCOPES_SUPPORTED, type McpAuthProps } from './mcp';
 
 export type OAuthWorkerEnv = Env & {
@@ -15,11 +16,11 @@ export type OAuthWorkerEnv = Env & {
 
 const SUPPORTED_SCOPE_SET = new Set<string>(OAUTH_SCOPES_SUPPORTED);
 
-export async function handleOAuthConsent(
+export async function handleOAuthAuthorize(
   request: Request,
   url: URL,
   env: OAuthWorkerEnv,
-  user: AuthUser,
+  user: AuthUser | null,
 ): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'POST') {
     return new Response(null, { status: 405, headers: { Allow: 'GET, POST' } });
@@ -27,100 +28,104 @@ export async function handleOAuthConsent(
 
   try {
     if (request.method === 'GET') {
-      return await handleConsentGet(request, url, env);
+      return await handleAuthorizeGet(request, url, env, user);
     }
-    return await handleConsentPost(request, env, user);
+    return await handleAuthorizePost(request, url, env, user);
   } catch (error) {
     if (error instanceof AuthorizationError && error.redirectTo) {
-      return Response.json(
-        { redirectTo: error.redirectTo },
-        { headers: { 'Cache-Control': 'no-store' } },
-      );
+      return Response.redirect(error.redirectTo, 302);
     }
     if (error instanceof AuthorizationError || error instanceof CimdFetchError) {
       const message =
         error instanceof AuthorizationError ? error.description : 'This app could not be verified.';
-      const body: ApiError = { error: { code: 'bad_request', message } };
-      return Response.json(body, { status: 400, headers: { 'Cache-Control': 'no-store' } });
+      return new Response(message, {
+        status: 400,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' },
+      });
     }
     throw error;
   }
 }
 
-async function handleConsentGet(
+async function handleAuthorizeGet(
   request: Request,
   url: URL,
   env: OAuthWorkerEnv,
+  user: AuthUser | null,
 ): Promise<Response> {
   const oauth = env.OAUTH_PROVIDER;
-  const authReq = new Request(new URL(`/oauth/authorize${url.search}`, url.origin), {
-    headers: request.headers,
-  });
-  const authRequest = await oauth.parseAuthRequest(authReq);
+  const authRequest = await oauth.parseAuthRequest(request);
 
   if (authRequest.scope.some((s) => !SUPPORTED_SCOPE_SET.has(s))) {
-    return Response.json(
-      {
-        redirectTo: authorizationErrorRedirect(
-          authRequest,
-          'invalid_scope',
-          'Unsupported scope requested.',
-        ),
-      },
-      { headers: { 'Cache-Control': 'no-store' } },
+    return Response.redirect(
+      authorizationErrorRedirect(authRequest, 'invalid_scope', 'Unsupported scope requested.'),
+      302,
     );
   }
 
+  // Resolve client metadata before redirecting to sign-in or writing a consent transaction.
   const details = await oauth.describeConsent(authRequest);
-  const consent = await oauth.beginConsent(authRequest);
-  consent.headers.set('Content-Type', 'application/json');
 
-  const payload: OAuthConsentDetails = {
-    handle: consent.handle,
-    clientName: details.clientName,
-    ...(details.clientDomain ? { clientDomain: details.clientDomain } : {}),
-    redirectHost: details.redirectHost,
-    redirectIsLoopback: details.redirectIsLoopback,
-    scopes: details.scope.length > 0 ? details.scope : [...MCP_SCOPES],
-  };
-  return new Response(JSON.stringify(payload), { status: 200, headers: consent.headers });
-}
-
-async function handleConsentPost(
-  request: Request,
-  env: OAuthWorkerEnv,
-  user: AuthUser,
-): Promise<Response> {
-  let body: { handle?: unknown; decision?: unknown; scopes?: unknown };
-  try {
-    body = (await request.json()) as { handle?: unknown; decision?: unknown; scopes?: unknown };
-  } catch {
-    const err: ApiError = { error: { code: 'bad_request', message: 'Invalid JSON body.' } };
-    return Response.json(err, { status: 400, headers: { 'Cache-Control': 'no-store' } });
+  if (!user) {
+    const returnTo = `${url.pathname}${url.search}`;
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: `/api/v1/auth/login?return_to=${encodeURIComponent(returnTo)}`,
+        'Cache-Control': 'no-store',
+      },
+    });
   }
 
-  const handle = typeof body.handle === 'string' ? body.handle : '';
-  const decision = body.decision === 'approve' ? 'approve' : 'deny';
-  const selectedScopes = Array.isArray(body.scopes)
-    ? Array.from(
-        new Set(
-          body.scopes.filter(
-            (s): s is string => typeof s === 'string' && SUPPORTED_SCOPE_SET.has(s),
-          ),
-        ),
-      )
-    : [];
+  const scopesToShow = details.scope.length > 0 ? details.scope : [...MCP_SCOPES];
+  const consent = await oauth.beginConsent(authRequest);
+  consent.headers.set('Content-Type', 'text/html; charset=utf-8');
+  consent.headers.set('Referrer-Policy', 'no-referrer');
+  consent.headers.set(
+    'Content-Security-Policy',
+    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+  );
+
+  return new Response(renderConsentPage(user, details, scopesToShow, consent.handle), {
+    status: 200,
+    headers: consent.headers,
+  });
+}
+
+async function handleAuthorizePost(
+  request: Request,
+  url: URL,
+  env: OAuthWorkerEnv,
+  user: AuthUser | null,
+): Promise<Response> {
+  const origin = request.headers.get('Origin');
+  if (origin !== null && origin !== url.origin) {
+    return new Response('Forbidden.', { status: 403 });
+  }
+  if (!user) {
+    return new Response('Sign in required.', {
+      status: 401,
+      headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' },
+    });
+  }
+
+  const form = await request.formData();
+  const handle = String(form.get('handle') ?? '');
+  const decision = String(form.get('decision') ?? '');
+  const selectedScopes = form
+    .getAll('scope')
+    .map((v) => String(v))
+    .filter((s) => SUPPORTED_SCOPE_SET.has(s));
 
   const oauth = env.OAUTH_PROVIDER;
   if (decision !== 'approve' || selectedScopes.length === 0) {
     const denied = await oauth.denyConsent(request, handle);
-    const redirectTo = denied.headers.get('Location')!;
-    denied.headers.delete('Location');
-    denied.headers.set('Content-Type', 'application/json');
-    return new Response(JSON.stringify({ redirectTo }), { status: 200, headers: denied.headers });
+    return new Response(null, { status: 302, headers: denied.headers });
   }
 
-  const approved = await oauth.approveConsent(request, handle, { scope: selectedScopes });
+  const approved = await oauth.approveConsent(request, handle, {
+    scope: Array.from(new Set(selectedScopes)),
+  });
   const { redirectTo } = await oauth.completeAuthorization({
     request: approved.request,
     userId: encodeURIComponent(user.id),
@@ -128,6 +133,6 @@ async function handleConsentPost(
     scope: approved.request.scope,
     props: { userId: user.id } satisfies McpAuthProps,
   });
-  approved.headers.set('Content-Type', 'application/json');
-  return new Response(JSON.stringify({ redirectTo }), { status: 200, headers: approved.headers });
+  approved.headers.set('Location', redirectTo);
+  return new Response(null, { status: 302, headers: approved.headers });
 }

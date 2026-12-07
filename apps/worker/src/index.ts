@@ -3,7 +3,7 @@ import type { ApiError, ApiErrorCode, AuthUser } from '@donext/shared';
 import { SignJWT, base64url, jwtVerify } from 'jose';
 import * as oidc from 'openid-client';
 import { MCP_SCOPES, mcpApiHandler, OAUTH_SCOPES_SUPPORTED } from './mcp';
-import { handleOAuthConsent, type OAuthWorkerEnv } from './oauth-consent';
+import { handleOAuthAuthorize, type OAuthWorkerEnv } from './oauth-consent';
 
 export { UserStore } from './user-store';
 
@@ -70,13 +70,9 @@ const defaultHandler: ExportedHandler<WorkerEnv> = {
       return Response.json(await env.USER_STORE.getByName(user.id).resetBoard());
     }
 
-    if (pathname === '/api/v1/oauth/consent' && env.OAUTH_PROVIDER) {
-      if (request.method === 'POST' && !isSameOrigin(request, url)) {
-        return new Response('Forbidden.', { status: 403 });
-      }
+    if (pathname === '/oauth/authorize' && env.OAUTH_PROVIDER) {
       const user = await getAuthenticatedUser(request, env);
-      if (!user) return apiError(401, 'unauthorized', 'Sign in required.');
-      return handleOAuthConsent(request, url, env as OAuthWorkerEnv, user);
+      return handleOAuthAuthorize(request, url, env as OAuthWorkerEnv, user);
     }
 
     return apiError(404, 'not_found', 'No such endpoint.');
