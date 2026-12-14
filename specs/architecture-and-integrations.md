@@ -43,20 +43,34 @@ As the domain grows from simple To-Dos to mutable Tasks, schedules, and concurre
 
 Alongside the Automerge board snapshot, each `UserStore` SQLite database holds:
 
-- **Action Cards**: Active stack (enforcing the 2–5 ideal / 10 hard cap), card type (`predefined` vs. `free_response`), turn counter (`1–3` max), proposed mutation payload, expiry/supersede status, and source actor.
+- **Action Cards**: Active stack (enforcing the 2–5 ideal / 10 hard cap) and recent resolution history, modeled as a card envelope (`id`, `actor`, `status`, `dedupeKey`, `expiresAt`) with an ordered `rounds[]` list where each round defines its own input shape (`single_choice`, `multi_choice`, `open_text`) and typed option effects (`mutate`, `reply`, `open_flow`).
+- **Hosted Coach Notebook**: Lightweight per-user coaching notes for the **hosted** `donext-coach`, reusing the existing `UserStore` Durable Object instead of creating a second per-user DO. Intentionally kept minimal (simple plain-text entries rather than an overdesigned schema up front), stored internally (not exposed over MCP), and designed to be inspectable and deletable by the user in Settings for privacy and control. Self-hosted coaches store their own notebook locally.
 - **Scheduled Jobs**: Logical per-user timers multiplexed onto the single Durable Object alarm.
 - **Push Subscriptions**: Per-device Web Push endpoints and delivery watermarks.
-- **MCP Event Outbox**: `SEP-3415` event queue, webhook subscription targets, delivery retries, and `events/poll` cursors.
+- **MCP Event Outbox**: `SEP-3415` event queue, webhook subscription targets, delivery retries, and optional `events/poll` cursors.
 
-## Per-User Durable Object Alarms (`reconcileAlarm()`)
+### Non-CRDT Card Sync & Atomic `0..N` Mutation Execution
+
+- **Live card updates outside Automerge**: Action Cards are server-owned workflow state in `UserStore` SQLite rather than Automerge CRDT state. The web client reads and submits card actions over REST (`/api/v1/cards…`), while `UserStore` sends a lightweight notification over the existing `/api/v1/sync` WebSocket whenever cards change so connected devices refresh immediately.
+- **Deterministic atomic `0..N` mutations (no LLM on Apply)**: Coaches compile single-round or multi-round proposals into an explicit typed `mutations: Mutation[]` array _before_ user confirmation (supporting batch-local `$ref` IDs so chained writes like creating a To-Do and its first Task resolve together). When the user taps Confirm, `UserStore` re-validates all `N` mutations against the live board on a clone and commits them in **one atomic Automerge `change()`**—instant, predictable, and agency-preserving.
+- **Initial mutation vocabulary**: Starts with To-Do mutations (`add_todo`, `rename_todo`, and terminal `set_todo_state` for `done` / `abandoned`), expanding additively to Task mutations (`add_task`, `complete_task`, `reschedule_task`, `abandon_task`) once Tasks land.
+
+## Per-User Durable Object Alarms (`reconcileAlarm()`) & Event Dispatch
 
 Do Next **never runs a global cron** that scans across all users. All scheduled work is isolated per user using Cloudflare's single-slot Durable Object Alarm, multiplexed through a central `reconcileAlarm()` helper inside `UserStore`.
 
+### Two Trigger Speeds on One Outbox
+
+Every event is recorded in `UserStore`'s outbox with an idempotency key before dispatch. Webhook recipients respond `202 Accepted` immediately and process asynchronously, calling back into `/mcp` when finished:
+
+1. **Proactive check-ins (scheduled alarms & meaningful triggers)**: Background card drafting runs only on scheduled per-user rhythms and specific meaningful cues (never on every edit), driven by `reconcileAlarm()`.
+2. **Interactive card replies (immediate dispatch)**: When a user submits a `reply` action or `open_text` turn on an open card, `UserStore` dispatches the webhook **immediately** so the coach's next round lands live in seconds. `reconcileAlarm()` serves only as the retry/timeout safety net if immediate delivery fails.
+
 ### Multiplexed Job Types
 
-- Scheduled Task reminders and review triggers
+- Scheduled coaching check-ins and Task reminders
 - Stale Action Card expiration / superseding
-- `SEP-3415` webhook retry backoff
+- `SEP-3415` webhook retry backoff and interactive reply timeouts
 
 ### Design Rules
 
@@ -64,27 +78,40 @@ Do Next **never runs a global cron** that scans across all users. All scheduled 
 2. **Deterministic jitter**: Recurring window jobs apply bounded per-user jitter (e.g., 0–120 seconds) derived from user ID and window key to prevent thundering herds at top-of-the-hour boundaries.
 3. **Idempotency**: Because Durable Object alarms have at-least-once delivery semantics, every job execution records an idempotency key (e.g., `reminder:<taskId>:<scheduledAt>`) before dispatching side effects (`SEP-3415` event emission, push notification, or webhook).
 4. **Self-healing reschedule**: `alarm()` executes all due jobs, updates their next-run timestamps or completion markers, and always calls `reconcileAlarm()` before returning.
+5. **High soft usage limits**: Per-user coaching dispatch applies generous soft limits—letting light users naturally subsidize heavy users while still preventing runaway loops or abuse.
 
-## Unified MCP-First AI Powering Model
+## Unified MCP-First AI Powering Model & Coach-Centric Design
 
 Do Next exposes **one** AI surface—**MCP (`2026-07-28`) + `SEP-3415` MCP Events**—backed directly by each user's `UserStore`. `UserStore` itself stays deterministic and LLM-free; every coaching agent and external assistant interacts with boards, history, and Action Cards through the exact same MCP tools and events.
 
 ### Core Protocol Surface
 
-1. **MCP (`2026-07-28`)**: Exposes read/write board tools, history queries, and Action Card drafting/resolution tools backed by the user's `UserStore`.
-2. **`SEP-3415` MCP Events (`webhook` + `events/poll`)**: Emits compact domain events (e.g., scheduled check-in due, task rescheduled, free-response card awaiting reply) so coaches and external assistants stay proactively aware without polling raw boards.
-3. **OAuth 2.1 Hosted in `donext` (CIMD + DCR)**:
-   - For external Remote MCP clients, `donext` acts as its own OAuth 2.1 authorization server, keeping **`orben-auth` isolated** strictly for human SSO.
-   - During MCP authorization, `donext` verifies the user's human session (redirecting through `orben-auth` if not signed in), renders a scoped consent screen, and issues scoped MCP tokens with PKCE (`S256`) and OAuth Protected Resource Metadata (`RFC 9728`).
-   - Supports both **CIMD** (Client ID Metadata Documents) and **DCR** (Dynamic Client Registration) for broad client interoperability.
+1. **MCP (`2026-07-28`)**: Exposes read/write board tools, history queries, and Action Card drafting/round-appending tools backed by the user's `UserStore`.
+2. **`SEP-3415` MCP Events (`webhook` primary, `events/poll` optional)**: Emits compact domain events (e.g., scheduled check-in due, task rescheduled, card reply submitted) so coaches and external assistants stay proactively aware without polling raw boards.
+3. **Authentication Boundary**:
+   - **External Remote MCP clients & self-hosted `donext-coach` — OAuth 2.1 (CIMD + DCR):** `donext` acts as its own OAuth 2.1 authorization server, keeping **`orben-auth` isolated** strictly for human SSO. During MCP authorization, `donext` verifies the user's human session, renders a scoped consent screen, and issues scoped MCP tokens with PKCE (`S256`) and OAuth Protected Resource Metadata (`RFC 9728`).
+   - **Hosted `donext-coach` — Short-Lived Scoped JWT:** For zero-setup users, the `donext` Worker mints a short-lived, per-event scoped bearer JWT (`sub = userId`, scoped to the needed MCP tools) and delivers it with the webhook dispatch. `/mcp` verifies it alongside OAuth 2.1 tokens and routes through the exact same MCP tool handlers—no user consent screen and no long-lived system grants.
+
+### Coach-Centric Component Architecture (Monorepo)
+
+`donext-coach` lives inside this **monorepo** (both now and long-term) and is designed **coach-first** as a standalone, runtime-agnostic core (`packages/coach`) wired to thin deployment adapters:
+
+- **Deliberate 3-phase thinking cycle**:
+  1. **Observe & Detect Signals**: Inspects world state (board, active/recent cards, history) and Coach Notebook entries. When no actionable signal warrants interrupting the user, it short-circuits with **0 LLM calls**.
+  2. **Prioritize & Draft**: Uses LLM reasoning to decide which `0..2` cards to draft/supersede (or how to reply to an interactive round) and compiles concrete proposals into typed `mutations[]`.
+  3. **Reflect & Update Notebook**: Updates concise plain-text notebook observations from user confirmations and dismissals so the coach adapts over time.
+- **Three thin ports (`packages/coach`)**:
+  - `WorkspacePort`: Reads board/history/cards and publishes Action Cards (implemented by a thin MCP adapter talking to `/mcp`).
+  - `CoachStatePort`: Reads/writes the coach's own notebook and lightweight checkpoints (backed internally by `UserStore` for the hosted coach, and by local host storage such as SQLite for self-hosted deployments—not exposed over MCP).
+  - `ModelPort`: Provider-agnostic LLM interface supporting fast/mini hosted models and user-chosen self-hosted models.
 
 ### Deployment Modes on the Same MCP Core
 
-- **Hosted `donext-coach` (Default)**:
-  - Do Next runs the open-source `donext-coach` agent on fast/mini-class models strictly for bounded Action Cards (background card drafting and 1–3 turn free-response resolution).
+- **Hosted `donext-coach` (`apps/coach` Worker — Default)**:
+  - Thin Cloudflare Worker shell in this monorepo wiring `packages/coach` to fast/mini-class models, receiving webhook dispatches + short-lived JWTs from `donext`.
   - Delivers a zero-setup experience out of the box (no API keys, external AI accounts, or connectors) while keeping COGS to **pennies per user per month**—avoiding any $20/mo redundant AI subscription markup.
 - **Self-Hosted `donext-coach` (Optional)**:
-  - Power users can run the **exact same** free, open-source `donext-coach` on their own machine or server using their existing LLM subscription, API key, or local model, connected over Remote MCP + OAuth 2.1 + `SEP-3415` (`webhook` or `events/poll`).
+  - Power users can run the **exact same** open-source `packages/coach` engine on an always-on host (VPS, Docker server, or Cloudflare Worker—scheduled background execution is the target, not sleeping laptops) with their own local notebook storage and LLM API key or local model, connected over Remote MCP + OAuth 2.1 + `SEP-3415` webhooks.
   - Powers the full native Do Next Action Cards UI at **$0 LLM cost to Do Next** (when registered as the active coach, the hosted coach is disabled for that user).
 - **Direct AI Assistants**:
   - **ChatGPT, Claude, Gemini, Grok**, and any standards-compliant MCP client connect directly to the same Remote MCP + OAuth 2.1 + `SEP-3415` surface.
