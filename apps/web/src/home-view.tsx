@@ -3,25 +3,13 @@ import type { CardsController } from './use-cards';
 
 interface HomeViewProps {
   cards: CardsController;
-  onViewTodos: () => void;
 }
 
-export function HomeView({ cards, onViewTodos }: HomeViewProps) {
-  const { items, loadError, busyCardId, cardErrors, notice, applyOption, dismissCard } = cards;
+export function HomeView({ cards }: HomeViewProps) {
+  const { items, loadError, busyCardId, cardErrors, applyOption, dismissCard } = cards;
 
   return (
     <section class="home-section" aria-labelledby="cards-heading">
-      {notice && (
-        <div class="status-banner" role="status">
-          <span>{notice.message}</span>
-          {notice.showTodosLink && (
-            <button type="button" class="link-btn" onClick={onViewTodos}>
-              View To-Dos
-            </button>
-          )}
-        </div>
-      )}
-
       <div class="section-head">
         <h2 id="cards-heading">
           Action Cards{items && items.length > 0 ? ` · ${items.length}` : ''}

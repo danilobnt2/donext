@@ -12,21 +12,23 @@ export interface CardsController {
   loadError: string | null;
   busyCardId: string | null;
   cardErrors: Record<string, string>;
-  notice: CardNotice | null;
   refresh: () => void;
   applyOption: (cardId: string, option: CardOption) => Promise<void>;
   dismissCard: (cardId: string) => Promise<void>;
-  clearNotice: () => void;
 }
 
 /** Manages live Action Cards fetching, option confirmation, and dismissal for a signed-in user. */
-export function useCards(userId: string | undefined): CardsController {
+export function useCards(
+  userId: string | undefined,
+  onNotice?: (notice: CardNotice) => void,
+): CardsController {
   const [items, setItems] = useState<ActionCard[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busyCardId, setBusyCardId] = useState<string | null>(null);
   const [cardErrors, setCardErrors] = useState<Record<string, string>>({});
-  const [notice, setNotice] = useState<CardNotice | null>(null);
   const reqSeq = useRef(0);
+  const onNoticeRef = useRef(onNotice);
+  onNoticeRef.current = onNotice;
 
   const refresh = useCallback(() => {
     const seq = ++reqSeq.current;
@@ -54,7 +56,6 @@ export function useCards(userId: string | undefined): CardsController {
     setItems(null);
     setLoadError(null);
     setCardErrors({});
-    setNotice(null);
     if (userId) refresh();
     return () => {
       reqSeq.current++;
@@ -88,14 +89,17 @@ export function useCards(userId: string | undefined): CardsController {
         const data = (await res.json()) as { addedTodos: Todo[] };
         setItems((prev) => (prev ? prev.filter((c) => c.id !== cardId) : prev));
         if (data.addedTodos.length === 1) {
-          setNotice({
+          onNoticeRef.current?.({
             message: `Added "${data.addedTodos[0]!.title}" to To-Dos.`,
             showTodosLink: true,
           });
         } else if (data.addedTodos.length > 1) {
-          setNotice({ message: `Added ${data.addedTodos.length} To-Dos.`, showTodosLink: true });
+          onNoticeRef.current?.({
+            message: `Added ${data.addedTodos.length} To-Dos.`,
+            showTodosLink: true,
+          });
         } else {
-          setNotice({ message: 'Card resolved.', showTodosLink: false });
+          onNoticeRef.current?.({ message: 'Card resolved.', showTodosLink: false });
         }
         refresh();
       } catch (e) {
@@ -122,7 +126,7 @@ export function useCards(userId: string | undefined): CardsController {
           throw new Error(body?.error.message ?? `Request failed (${res.status}).`);
         }
         setItems((prev) => (prev ? prev.filter((c) => c.id !== cardId) : prev));
-        setNotice({ message: 'Card dismissed.', showTodosLink: false });
+        onNoticeRef.current?.({ message: 'Card dismissed.', showTodosLink: false });
         refresh();
       } catch (e) {
         setCardErrors((prev) => ({ ...prev, [cardId]: (e as Error).message }));
@@ -134,18 +138,14 @@ export function useCards(userId: string | undefined): CardsController {
     [busyCardId, clearCardError, refresh],
   );
 
-  const clearNotice = useCallback(() => setNotice(null), []);
-
   return {
     items,
     openCount: items?.length ?? 0,
     loadError,
     busyCardId,
     cardErrors,
-    notice,
     refresh,
     applyOption,
     dismissCard,
-    clearNotice,
   };
 }
