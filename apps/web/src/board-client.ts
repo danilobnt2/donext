@@ -32,6 +32,7 @@ export class BoardClient {
     private readonly userId: string,
     private readonly onTodos: (todos: Todo[]) => void,
     private readonly onLoadError: (msg: string | null) => void,
+    private readonly onCardsChanged?: () => void,
   ) {}
 
   async start(): Promise<void> {
@@ -127,6 +128,7 @@ export class BoardClient {
       this.backoff = 250;
       this.syncState = Automerge.initSyncState();
       this.flush();
+      this.onCardsChanged?.();
     });
 
     ws.addEventListener('message', (e) => {
@@ -152,6 +154,11 @@ export class BoardClient {
   private handleFrame(bytes: Uint8Array): void {
     const frame = decodeFrame(bytes);
     if (!frame) return;
+
+    if (frame.kind === 'cards') {
+      this.onCardsChanged?.();
+      return;
+    }
 
     if (frame.kind === 'reset') {
       this.docId = frame.docId;

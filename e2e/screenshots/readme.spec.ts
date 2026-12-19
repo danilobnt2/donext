@@ -21,8 +21,8 @@ test.beforeAll(async ({ browser }) => {
   const peerContext = await browser.newContext();
   const page = await seedContext.newPage();
   const peer = await peerContext.newPage();
-  await page.goto(`/api/v1/auth/login?as=${SCREENSHOT_USER}`);
-  await peer.goto(`/api/v1/auth/login?as=${SCREENSHOT_USER}`);
+  await page.goto(`/api/v1/auth/login?as=${SCREENSHOT_USER}&return_to=%2Ftodos`);
+  await peer.goto(`/api/v1/auth/login?as=${SCREENSHOT_USER}&return_to=%2Ftodos`);
   await expect(page.getByText('Nothing yet. Add your first To-Do above.')).toBeVisible();
   const input = page.getByLabel('New To-Do');
   for (const title of SAMPLE_TODOS) {
@@ -39,7 +39,7 @@ for (const [name, { deviceScaleFactor, ...viewport }] of Object.entries(VIEWPORT
   test(name, async ({ browser }) => {
     const context = await browser.newContext({ viewport, deviceScaleFactor });
     const page = await context.newPage();
-    await page.goto(`/api/v1/auth/login?as=${SCREENSHOT_USER}`);
+    await page.goto(`/api/v1/auth/login?as=${SCREENSHOT_USER}&return_to=%2Ftodos`);
     await expect(page.getByRole('listitem')).toHaveCount(SAMPLE_TODOS.length);
     await page.evaluate(() => document.fonts.ready);
     await page.screenshot({ path: `${OUT_DIR}${name}.png`, fullPage: true });

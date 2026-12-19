@@ -1,6 +1,17 @@
-import { checkTitle, type AuthUser, type Todo, type TodoState } from '@donext/shared';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import {
+  checkTitle,
+  type ActionCard,
+  type ApiError,
+  type AuthUser,
+  type CardOption,
+  type Todo,
+  type TodoState,
+} from '@donext/shared';
+import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { BoardClient, clearCachedBoard } from './board-client';
+import { HomeView, type HomeStatusNotice } from './home-view';
+
+type Route = 'home' | 'todos';
 
 const STATE_LABELS: Record<TodoState, string> = {
   new: 'New',
@@ -9,11 +20,21 @@ const STATE_LABELS: Record<TodoState, string> = {
   done: 'Done',
 };
 
+function routeFromPath(pathname: string): Route {
+  return pathname === '/todos' ? 'todos' : 'home';
+}
+
 export function App() {
+  const [route, setRoute] = useState<Route>(() => routeFromPath(location.pathname));
   const [user, setUser] = useState<AuthUser | null | undefined>(undefined);
   const [authError, setAuthError] = useState<string | null>(null);
   const [todos, setTodos] = useState<Todo[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [cards, setCards] = useState<ActionCard[] | null>(null);
+  const [cardsError, setCardsError] = useState<string | null>(null);
+  const [busyCardId, setBusyCardId] = useState<string | null>(null);
+  const [cardErrors, setCardErrors] = useState<Record<string, string>>({});
+  const [homeNotice, setHomeNotice] = useState<HomeStatusNotice | null>(null);
   const [title, setTitle] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -21,6 +42,43 @@ export function App() {
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
   const clientRef = useRef<BoardClient | null>(null);
+  const cardsReqSeq = useRef(0);
+
+  useEffect(() => {
+    const onPopState = () => setRoute(routeFromPath(location.pathname));
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const navigate = useCallback((next: Route) => {
+    const targetPath = next === 'todos' ? '/todos' : '/';
+    if (location.pathname !== targetPath) {
+      history.pushState(null, '', targetPath);
+    }
+    setRoute(next);
+    if (next !== 'home') setHomeNotice(null);
+  }, []);
+
+  const refreshCards = useCallback(async () => {
+    const seq = ++cardsReqSeq.current;
+    try {
+      const res = await fetch('/api/v1/cards', { cache: 'no-store' });
+      if (seq !== cardsReqSeq.current) return;
+      if (res.status === 401) {
+        setCards([]);
+        return;
+      }
+      if (!res.ok) throw new Error(`Request failed (${res.status}).`);
+      const body = (await res.json()) as { cards: ActionCard[] };
+      if (seq !== cardsReqSeq.current) return;
+      setCards(body.cards);
+      setCardsError(null);
+    } catch (e) {
+      if (seq === cardsReqSeq.current) {
+        setCardsError((e as Error).message);
+      }
+    }
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -48,14 +106,22 @@ export function App() {
     if (!user) return;
     setTodos(null);
     setLoadError(null);
-    const client = new BoardClient(user.id, setTodos, setLoadError);
+    setCards(null);
+    setCardsError(null);
+    setCardErrors({});
+    setHomeNotice(null);
+    void refreshCards();
+    const client = new BoardClient(user.id, setTodos, setLoadError, () => {
+      void refreshCards();
+    });
     clientRef.current = client;
     void client.start();
     return () => {
+      cardsReqSeq.current++;
       client.stop();
       clientRef.current = null;
     };
-  }, [user?.id]);
+  }, [user?.id, refreshCards]);
 
   async function onSubmit(event: Event) {
     event.preventDefault();
@@ -86,6 +152,75 @@ export function App() {
     }
   }
 
+  async function onApplyOption(cardId: string, option: CardOption) {
+    if (busyCardId) return;
+    setBusyCardId(cardId);
+    setCardErrors((prev) => {
+      const next = { ...prev };
+      delete next[cardId];
+      return next;
+    });
+    try {
+      const res = await fetch(`/api/v1/cards/${encodeURIComponent(cardId)}/action`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ optionId: option.id }),
+      });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => null)) as ApiError | null;
+        throw new Error(body?.error.message ?? `Request failed (${res.status}).`);
+      }
+      const data = (await res.json()) as { addedTodos: Todo[] };
+      setCards((prev) => (prev ? prev.filter((c) => c.id !== cardId) : prev));
+      if (data.addedTodos.length === 1) {
+        setHomeNotice({
+          message: `Added "${data.addedTodos[0]!.title}" to To-Dos.`,
+          showTodosLink: true,
+        });
+      } else if (data.addedTodos.length > 1) {
+        setHomeNotice({
+          message: `Added ${data.addedTodos.length} To-Dos.`,
+          showTodosLink: true,
+        });
+      } else {
+        setHomeNotice({ message: 'Card resolved.', showTodosLink: false });
+      }
+      void refreshCards();
+    } catch (e) {
+      setCardErrors((prev) => ({ ...prev, [cardId]: (e as Error).message }));
+      void refreshCards();
+    } finally {
+      setBusyCardId(null);
+    }
+  }
+
+  async function onDismissCard(cardId: string) {
+    if (busyCardId) return;
+    setBusyCardId(cardId);
+    setCardErrors((prev) => {
+      const next = { ...prev };
+      delete next[cardId];
+      return next;
+    });
+    try {
+      const res = await fetch(`/api/v1/cards/${encodeURIComponent(cardId)}/dismiss`, {
+        method: 'POST',
+      });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => null)) as ApiError | null;
+        throw new Error(body?.error.message ?? `Request failed (${res.status}).`);
+      }
+      setCards((prev) => (prev ? prev.filter((c) => c.id !== cardId) : prev));
+      setHomeNotice({ message: 'Card dismissed.', showTodosLink: false });
+      void refreshCards();
+    } catch (e) {
+      setCardErrors((prev) => ({ ...prev, [cardId]: (e as Error).message }));
+      void refreshCards();
+    } finally {
+      setBusyCardId(null);
+    }
+  }
+
   async function onSignOut() {
     if (!user || signingOut) return;
     setSigningOut(true);
@@ -101,6 +236,10 @@ export function App() {
       return;
     }
     setTodos(null);
+    setCards(null);
+    setCardsError(null);
+    setCardErrors({});
+    setHomeNotice(null);
     setTitle('');
     setFormError(null);
     setConfirmingDelete(false);
@@ -109,18 +248,88 @@ export function App() {
     setUser(null);
   }
 
+  function onNavClick(event: MouseEvent, next: Route) {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
+      return;
+    }
+    event.preventDefault();
+    navigate(next);
+  }
+
+  const openCardCount = cards?.length ?? 0;
+
   return (
-    <main class="page">
-      <header>
+    <main class={`page${user ? ' has-nav' : ''}`}>
+      <header class="app-header">
         <div class="header-row">
-          <h1>Do Next</h1>
+          <div class="brand-nav">
+            <h1>Do Next</h1>
+            {user && (
+              <nav class="primary-nav" aria-label="Primary">
+                <a
+                  href="/"
+                  class={`nav-link${route === 'home' ? ' active' : ''}`}
+                  aria-current={route === 'home' ? 'page' : undefined}
+                  onClick={(e) => onNavClick(e, 'home')}
+                >
+                  <span class="nav-icon-wrap" aria-hidden="true">
+                    <svg
+                      class="nav-icon"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.9"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    >
+                      <path d="M4 10.5 12 4l8 6.5V19a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 19v-8.5Z" />
+                      <path d="M9.5 20.5v-6h5v6" />
+                    </svg>
+                    {openCardCount > 0 && (
+                      <span class="nav-badge mobile-badge">{openCardCount}</span>
+                    )}
+                  </span>
+                  <span class="nav-label">Home</span>
+                  {openCardCount > 0 && (
+                    <span class="nav-badge desktop-badge" aria-label={`${openCardCount} open`}>
+                      {openCardCount}
+                    </span>
+                  )}
+                </a>
+
+                <a
+                  href="/todos"
+                  class={`nav-link${route === 'todos' ? ' active' : ''}`}
+                  aria-current={route === 'todos' ? 'page' : undefined}
+                  onClick={(e) => onNavClick(e, 'todos')}
+                >
+                  <span class="nav-icon-wrap" aria-hidden="true">
+                    <svg
+                      class="nav-icon"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.9"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    >
+                      <rect x="4" y="4" width="16" height="16" rx="3" />
+                      <path d="m8.5 12 2.2 2.2 4.8-4.8" />
+                    </svg>
+                  </span>
+                  <span class="nav-label">To-Dos</span>
+                </a>
+              </nav>
+            )}
+          </div>
           {user && (
             <button type="button" class="quiet" onClick={onSignOut} disabled={signingOut}>
               Sign out
             </button>
           )}
         </div>
-        <p class="lead">To-Dos are outcomes you want to reach.</p>
+        {!user && <p class="lead">To-Dos are outcomes you want to reach.</p>}
+        {user && route === 'todos' && <p class="lead">To-Dos are outcomes you want to reach.</p>}
       </header>
 
       {user === undefined && <p class="muted">Loading…</p>}
@@ -161,7 +370,20 @@ export function App() {
         </section>
       )}
 
-      {user && (
+      {user && route === 'home' && (
+        <HomeView
+          cards={cards}
+          loadError={cardsError}
+          busyCardId={busyCardId}
+          cardErrors={cardErrors}
+          notice={homeNotice}
+          onApplyOption={onApplyOption}
+          onDismissCard={onDismissCard}
+          onViewTodos={() => navigate('todos')}
+        />
+      )}
+
+      {user && route === 'todos' && (
         <>
           <form class="new-todo" onSubmit={onSubmit} noValidate>
             <label for="title">New To-Do</label>
