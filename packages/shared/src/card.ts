@@ -9,25 +9,12 @@ export function createCardId(now: number = Date.now()): string {
   return nextCardUlid(now);
 }
 
-/** Maximum number of open Action Cards kept per user. */
 export const CARD_LIMIT = 10;
-
-/** Maximum length of a card round prompt message, in Unicode code points. */
 export const CARD_MESSAGE_MAX_LENGTH = 500;
-
-/** Maximum length of a choice button label, in Unicode code points. */
 export const CARD_OPTION_LABEL_MAX_LENGTH = 60;
-
-/** Maximum number of options allowed on a single_choice round. */
 export const CARD_MAX_OPTIONS = 4;
-
-/** Maximum number of mutations bundled on a single option. */
 export const CARD_MAX_MUTATIONS_PER_OPTION = 10;
-
-/** Maximum length of a card actor name, in Unicode code points. */
 export const CARD_ACTOR_MAX_LENGTH = 100;
-
-/** Maximum length of a card deduplication key, in Unicode code points. */
 export const CARD_DEDUPE_KEY_MAX_LENGTH = 128;
 
 export const CARD_STATUSES = ['open', 'applied', 'dismissed', 'expired'] as const;
@@ -83,18 +70,43 @@ export const actionCardSchema = /*#__PURE__*/ z.object({
 });
 export type ActionCard = z.infer<typeof actionCardSchema>;
 
-export interface DraftCardOptionInput {
-  id?: string | undefined;
-  label: string;
-  mutations?: CardMutation[] | undefined;
-}
-
-export interface DraftCardInput {
-  message: string;
-  options: DraftCardOptionInput[];
-  dedupeKey?: string | undefined;
-  expiresAt?: string | undefined;
-}
+/** Shared wire input schema for drafting a predetermined single-round Action Card (used by MCP & validation). */
+export const draftCardInputSchema = /*#__PURE__*/ z.object({
+  message: /*#__PURE__*/ z
+    .string()
+    .describe(`Concise prompt shown to the user (1 to ${CARD_MESSAGE_MAX_LENGTH} characters).`),
+  options: /*#__PURE__*/ z
+    .array(
+      /*#__PURE__*/ z.object({
+        id: /*#__PURE__*/ z
+          .string()
+          .optional()
+          .describe('Optional short unique option identifier (defaults to opt_1, opt_2, …).'),
+        label: /*#__PURE__*/ z
+          .string()
+          .describe(`Crisp button label (1 to ${CARD_OPTION_LABEL_MAX_LENGTH} characters).`),
+        mutations: /*#__PURE__*/ z
+          .array(cardMutationSchema)
+          .max(CARD_MAX_MUTATIONS_PER_OPTION)
+          .optional()
+          .describe('0..N deterministic board mutations applied atomically if chosen.'),
+      }),
+    )
+    .min(1)
+    .max(CARD_MAX_OPTIONS)
+    .describe(`1 to ${CARD_MAX_OPTIONS} deterministic choice buttons.`),
+  dedupeKey: /*#__PURE__*/ z
+    .string()
+    .optional()
+    .describe(
+      `Optional key (up to ${CARD_DEDUPE_KEY_MAX_LENGTH} chars); supersedes any open card with the same key.`,
+    ),
+  expiresAt: /*#__PURE__*/ z
+    .string()
+    .optional()
+    .describe('Optional ISO-8601 future timestamp after which the card expires automatically.'),
+});
+export type DraftCardInput = z.infer<typeof draftCardInputSchema>;
 
 export interface ValidatedDraftCard {
   message: string;
@@ -108,8 +120,7 @@ export type DraftCardCheck =
 
 /** Normalizes an actor label (for example an MCP client name) to a safe bounded string. */
 export function normalizeActor(input: unknown, fallback = 'mcp'): string {
-  if (typeof input !== 'string') return fallback;
-  const trimmed = input.trim();
+  const trimmed = typeof input === 'string' ? input.trim() : '';
   if (!trimmed) return fallback;
   const chars = [...trimmed];
   return chars.length > CARD_ACTOR_MAX_LENGTH
@@ -117,139 +128,70 @@ export function normalizeActor(input: unknown, fallback = 'mcp'): string {
     : trimmed;
 }
 
+function checkText(
+  raw: string,
+  name: string,
+  max: number,
+): { ok: true; value: string } | { ok: false; message: string } {
+  const value = raw.trim();
+  if (!value) return { ok: false, message: `${name} is required.` };
+  if ([...value].length > max) {
+    return { ok: false, message: `${name} must be at most ${max} characters.` };
+  }
+  return { ok: true, value };
+}
+
 /** Validates and normalizes a single-round predetermined Action Card draft. */
 export function validateDraftCardInput(input: unknown, now: number = Date.now()): DraftCardCheck {
-  if (typeof input !== 'object' || input === null || Array.isArray(input)) {
-    return { ok: false, message: 'Card payload must be an object.' };
+  const parsed = draftCardInputSchema.safeParse(input);
+  if (!parsed.success) {
+    return { ok: false, message: parsed.error.issues[0]?.message ?? 'Invalid card payload.' };
   }
-  const raw = input as Record<string, unknown>;
-
-  if (typeof raw.message !== 'string') {
-    return { ok: false, message: 'Card message must be text.' };
-  }
-  const message = raw.message.trim();
-  if (message.length === 0) {
-    return { ok: false, message: 'Card message is required.' };
-  }
-  if ([...message].length > CARD_MESSAGE_MAX_LENGTH) {
-    return {
-      ok: false,
-      message: `Card message must be at most ${CARD_MESSAGE_MAX_LENGTH} characters.`,
-    };
-  }
-
-  if (!Array.isArray(raw.options) || raw.options.length === 0) {
-    return { ok: false, message: 'Card must have at least one option.' };
-  }
-  if (raw.options.length > CARD_MAX_OPTIONS) {
-    return {
-      ok: false,
-      message: `Card can have at most ${CARD_MAX_OPTIONS} options.`,
-    };
-  }
+  const data = parsed.data;
+  const msg = checkText(data.message, 'Card message', CARD_MESSAGE_MAX_LENGTH);
+  if (!msg.ok) return msg;
 
   const seenIds = new Set<string>();
   const options: CardOption[] = [];
-  for (let i = 0; i < raw.options.length; i++) {
-    const entry = raw.options[i];
-    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
-      return { ok: false, message: `Option ${i + 1} must be an object.` };
-    }
-    const opt = entry as Record<string, unknown>;
+  for (let i = 0; i < data.options.length; i++) {
+    const opt = data.options[i]!;
+    const label = checkText(opt.label, 'Option label', CARD_OPTION_LABEL_MAX_LENGTH);
+    if (!label.ok) return label;
 
-    if (typeof opt.label !== 'string') {
-      return { ok: false, message: `Option ${i + 1} label must be text.` };
+    const idCheck =
+      opt.id === undefined
+        ? { ok: true as const, value: `opt_${i + 1}` }
+        : checkText(opt.id, 'Option id', 64);
+    if (!idCheck.ok) return idCheck;
+    if (seenIds.has(idCheck.value)) {
+      return { ok: false, message: `Duplicate option id "${idCheck.value}".` };
     }
-    const label = opt.label.trim();
-    if (label.length === 0) {
-      return { ok: false, message: `Option ${i + 1} label is required.` };
-    }
-    if ([...label].length > CARD_OPTION_LABEL_MAX_LENGTH) {
-      return {
-        ok: false,
-        message: `Option label must be at most ${CARD_OPTION_LABEL_MAX_LENGTH} characters.`,
-      };
-    }
-
-    let id: string;
-    if (opt.id === undefined) {
-      id = `opt_${i + 1}`;
-    } else if (
-      typeof opt.id === 'string' &&
-      opt.id.trim().length > 0 &&
-      opt.id.trim().length <= 64
-    ) {
-      id = opt.id.trim();
-    } else {
-      return {
-        ok: false,
-        message: `Option ${i + 1} id must be a non-empty string up to 64 chars.`,
-      };
-    }
-    if (seenIds.has(id)) {
-      return { ok: false, message: `Duplicate option id "${id}".` };
-    }
-    seenIds.add(id);
-
-    const rawMutations = opt.mutations ?? [];
-    if (!Array.isArray(rawMutations)) {
-      return { ok: false, message: `Option "${label}" mutations must be an array.` };
-    }
-    if (rawMutations.length > CARD_MAX_MUTATIONS_PER_OPTION) {
-      return {
-        ok: false,
-        message: `Option "${label}" can have at most ${CARD_MAX_MUTATIONS_PER_OPTION} mutations.`,
-      };
-    }
+    seenIds.add(idCheck.value);
 
     const mutations: CardMutation[] = [];
-    for (const m of rawMutations) {
-      const parsed = cardMutationSchema.safeParse(m);
-      if (!parsed.success) {
-        return { ok: false, message: `Option "${label}" contains an invalid mutation.` };
-      }
-      if (parsed.data.kind === 'add_todo') {
-        const checked = checkTitle(parsed.data.title);
-        if (!checked.ok) return checked;
-        mutations.push({ kind: 'add_todo', title: checked.title });
-      }
+    for (const m of opt.mutations ?? []) {
+      const checked = checkTitle(m.title);
+      if (!checked.ok) return checked;
+      mutations.push({ kind: 'add_todo', title: checked.title });
     }
-
-    options.push({ id, label, effect: 'mutate', mutations });
+    options.push({ id: idCheck.value, label: label.value, effect: 'mutate', mutations });
   }
 
   let dedupeKey: string | null = null;
-  if (raw.dedupeKey !== undefined && raw.dedupeKey !== null) {
-    if (typeof raw.dedupeKey !== 'string') {
-      return { ok: false, message: 'dedupeKey must be text.' };
-    }
-    const trimmed = raw.dedupeKey.trim();
-    if (trimmed.length === 0) {
-      return { ok: false, message: 'dedupeKey cannot be blank.' };
-    }
-    if ([...trimmed].length > CARD_DEDUPE_KEY_MAX_LENGTH) {
-      return {
-        ok: false,
-        message: `dedupeKey must be at most ${CARD_DEDUPE_KEY_MAX_LENGTH} characters.`,
-      };
-    }
-    dedupeKey = trimmed;
+  if (data.dedupeKey !== undefined) {
+    const key = checkText(data.dedupeKey, 'dedupeKey', CARD_DEDUPE_KEY_MAX_LENGTH);
+    if (!key.ok) return key;
+    dedupeKey = key.value;
   }
 
   let expiresAt: number | null = null;
-  if (raw.expiresAt !== undefined && raw.expiresAt !== null) {
-    if (typeof raw.expiresAt !== 'string') {
-      return { ok: false, message: 'expiresAt must be an ISO-8601 timestamp.' };
+  if (data.expiresAt !== undefined) {
+    const ts = Date.parse(data.expiresAt);
+    if (!Number.isFinite(ts) || ts <= now) {
+      return { ok: false, message: 'expiresAt must be a valid future ISO-8601 timestamp.' };
     }
-    const parsedTime = Date.parse(raw.expiresAt);
-    if (!Number.isFinite(parsedTime)) {
-      return { ok: false, message: 'expiresAt must be a valid ISO-8601 timestamp.' };
-    }
-    if (parsedTime <= now) {
-      return { ok: false, message: 'expiresAt must be in the future.' };
-    }
-    expiresAt = parsedTime;
+    expiresAt = ts;
   }
 
-  return { ok: true, value: { message, options, dedupeKey, expiresAt } };
+  return { ok: true, value: { message: msg.value, options, dedupeKey, expiresAt } };
 }

@@ -1,13 +1,8 @@
 import type { OAuthResourceContext } from '@cloudflare/workers-oauth-provider';
 import {
   actionCardSchema,
-  CARD_DEDUPE_KEY_MAX_LENGTH,
-  CARD_MAX_MUTATIONS_PER_OPTION,
-  CARD_MAX_OPTIONS,
-  CARD_MESSAGE_MAX_LENGTH,
-  CARD_OPTION_LABEL_MAX_LENGTH,
   CARD_STATUSES,
-  cardMutationSchema,
+  draftCardInputSchema,
   TITLE_MAX_LENGTH,
   todoSchema,
 } from '@donext/shared';
@@ -28,6 +23,31 @@ export interface McpAuthProps {
   actor?: string;
 }
 
+const READ_ANNOTATIONS = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+} as const;
+
+const WRITE_ANNOTATIONS = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: false,
+  openWorldHint: false,
+} as const;
+
+function toolResult<T extends Record<string, unknown>>(structuredContent: T) {
+  return {
+    structuredContent,
+    content: [{ type: 'text' as const, text: JSON.stringify(structuredContent, null, 2) }],
+  };
+}
+
+function toolError(text: string) {
+  return { isError: true, content: [{ type: 'text' as const, text }] };
+}
+
 export const mcpApiHandler = {
   fetch(request: Request, env: Env, rawCtx: ExecutionContext): Promise<Response> {
     const ctx = rawCtx as OAuthResourceContext<McpAuthProps>;
@@ -45,10 +65,7 @@ export const mcpApiHandler = {
     const store = env.USER_STORE.getByName(ctx.props.userId);
     const actor = ctx.props.actor || ctx.auth.clientId || 'mcp';
     const handler = createMcpHandler(() => {
-      const server = new McpServer({
-        name: 'donext',
-        version: env.GIT_SHA || 'dev',
-      });
+      const server = new McpServer({ name: 'donext', version: env.GIT_SHA || 'dev' });
 
       server.registerTool(
         'list_todos',
@@ -56,21 +73,10 @@ export const mcpApiHandler = {
           title: 'List To-Dos',
           description: 'List all To-Dos on your Do Next board, newest first.',
           outputSchema: z.object({ todos: z.array(todoSchema) }),
-          annotations: {
-            readOnlyHint: true,
-            destructiveHint: false,
-            idempotentHint: true,
-            openWorldHint: false,
-          },
+          annotations: READ_ANNOTATIONS,
           scopeChallenge: requireScopes('todos:read'),
         },
-        async () => {
-          const todos = await store.listTodos();
-          return {
-            structuredContent: { todos },
-            content: [{ type: 'text', text: JSON.stringify({ todos }, null, 2) }],
-          };
-        },
+        async () => toolResult({ todos: await store.listTodos() }),
       );
 
       server.registerTool(
@@ -83,26 +89,12 @@ export const mcpApiHandler = {
             title: z.string().describe(`To-Do title (1 to ${TITLE_MAX_LENGTH} characters).`),
           }),
           outputSchema: z.object({ todo: todoSchema }),
-          annotations: {
-            readOnlyHint: false,
-            destructiveHint: false,
-            idempotentHint: false,
-            openWorldHint: false,
-          },
+          annotations: WRITE_ANNOTATIONS,
           scopeChallenge: requireScopes('todos:write'),
         },
         async ({ title }) => {
           const result = await store.addTodo(title);
-          if (!result.ok) {
-            return {
-              isError: true,
-              content: [{ type: 'text', text: result.message }],
-            };
-          }
-          return {
-            structuredContent: { todo: result.todo },
-            content: [{ type: 'text', text: JSON.stringify({ todo: result.todo }, null, 2) }],
-          };
+          return result.ok ? toolResult({ todo: result.todo }) : toolError(result.message);
         },
       );
 
@@ -116,26 +108,13 @@ export const mcpApiHandler = {
             status: z
               .enum([...CARD_STATUSES, 'all'])
               .optional()
-              .describe(
-                'Filter by card status ("open", "applied", "dismissed", "expired", or "all"). Defaults to "open".',
-              ),
+              .describe('Filter by status ("open", "applied", "dismissed", "expired", or "all").'),
           }),
           outputSchema: z.object({ cards: z.array(actionCardSchema) }),
-          annotations: {
-            readOnlyHint: true,
-            destructiveHint: false,
-            idempotentHint: true,
-            openWorldHint: false,
-          },
+          annotations: READ_ANNOTATIONS,
           scopeChallenge: requireScopes('cards:read'),
         },
-        async ({ status }) => {
-          const cards = await store.listCards(status ?? 'open');
-          return {
-            structuredContent: { cards },
-            content: [{ type: 'text', text: JSON.stringify({ cards }, null, 2) }],
-          };
-        },
+        async ({ status }) => toolResult({ cards: await store.listCards(status ?? 'open') }),
       );
 
       server.registerTool(
@@ -144,72 +123,14 @@ export const mcpApiHandler = {
           title: 'Draft Action Card',
           description:
             'Propose a single-round predetermined Action Card on the user’s Home screen with 1-tap options that preview and atomically apply 0..N board mutations upon user confirmation.',
-          inputSchema: z.object({
-            message: z
-              .string()
-              .describe(
-                `Concise prompt shown to the user (1 to ${CARD_MESSAGE_MAX_LENGTH} characters).`,
-              ),
-            options: z
-              .array(
-                z.object({
-                  id: z
-                    .string()
-                    .optional()
-                    .describe(
-                      'Optional short unique option identifier (defaults to opt_1, opt_2, …).',
-                    ),
-                  label: z
-                    .string()
-                    .describe(
-                      `Crisp button label (1 to ${CARD_OPTION_LABEL_MAX_LENGTH} characters).`,
-                    ),
-                  mutations: z
-                    .array(cardMutationSchema)
-                    .max(CARD_MAX_MUTATIONS_PER_OPTION)
-                    .optional()
-                    .describe(
-                      '0..N deterministic board mutations executed atomically if the user picks this option.',
-                    ),
-                }),
-              )
-              .min(1)
-              .max(CARD_MAX_OPTIONS)
-              .describe(`1 to ${CARD_MAX_OPTIONS} deterministic choice buttons.`),
-            dedupeKey: z
-              .string()
-              .optional()
-              .describe(
-                `Optional key (up to ${CARD_DEDUPE_KEY_MAX_LENGTH} chars); supersedes any open card with the same key.`,
-              ),
-            expiresAt: z
-              .string()
-              .optional()
-              .describe(
-                'Optional ISO-8601 future timestamp after which the card expires automatically.',
-              ),
-          }),
+          inputSchema: draftCardInputSchema,
           outputSchema: z.object({ card: actionCardSchema }),
-          annotations: {
-            readOnlyHint: false,
-            destructiveHint: false,
-            idempotentHint: false,
-            openWorldHint: false,
-          },
+          annotations: WRITE_ANNOTATIONS,
           scopeChallenge: requireScopes('cards:write'),
         },
         async (input) => {
           const result = await store.draftCard(input, actor);
-          if (!result.ok) {
-            return {
-              isError: true,
-              content: [{ type: 'text', text: result.message }],
-            };
-          }
-          return {
-            structuredContent: { card: result.card },
-            content: [{ type: 'text', text: JSON.stringify({ card: result.card }, null, 2) }],
-          };
+          return result.ok ? toolResult({ card: result.card }) : toolError(result.message);
         },
       );
 

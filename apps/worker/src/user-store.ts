@@ -137,21 +137,16 @@ export class UserStore extends DurableObject<Env> {
 
   /** Lists Action Cards for this user, defaulting to open cards newest first. */
   listCards(status: CardStatus | 'all' = 'open'): ActionCard[] {
-    const now = Date.now();
-    this.expireStaleCards(now);
+    this.expireStaleCards(Date.now());
     const sql = this.ctx.storage.sql;
     const rows =
       status === 'all'
-        ? sql
-            .exec<CardRow>('SELECT * FROM action_cards ORDER BY created_at DESC, id DESC LIMIT 50')
-            .toArray()
-        : sql
-            .exec<CardRow>(
-              'SELECT * FROM action_cards WHERE status = ? ORDER BY created_at DESC, id DESC LIMIT 50',
-              status,
-            )
-            .toArray();
-    return rows.map(rowToCard);
+        ? sql.exec<CardRow>('SELECT * FROM action_cards ORDER BY created_at DESC, id DESC LIMIT 50')
+        : sql.exec<CardRow>(
+            'SELECT * FROM action_cards WHERE status = ? ORDER BY created_at DESC, id DESC LIMIT 50',
+            status,
+          );
+    return rows.toArray().map(rowToCard);
   }
 
   /** Drafts a validated single-round predetermined Action Card, enforcing dedupe and the 10-card cap. */
@@ -176,34 +171,26 @@ export class UserStore extends DurableObject<Env> {
       );
     }
 
-    const openRows = sql
+    const openIds = sql
       .exec<{ id: string }>(
         "SELECT id FROM action_cards WHERE status = 'open' ORDER BY created_at ASC, id ASC",
       )
       .toArray();
-    const overflow = openRows.length - (CARD_LIMIT - 1);
-    for (let i = 0; i < overflow; i++) {
+    for (let i = 0; i <= openIds.length - CARD_LIMIT; i++) {
       sql.exec(
         "UPDATE action_cards SET status = 'expired', updated_at = ? WHERE id = ?",
         now,
-        openRows[i]!.id,
+        openIds[i]!.id,
       );
     }
 
     const id = createCardId(now);
     const createdIso = new Date(now).toISOString();
     const rounds: CardRound[] = [
-      {
-        role: 'coach',
-        message,
-        input: { kind: 'single_choice', options },
-        createdAt: createdIso,
-      },
+      { role: 'coach', message, input: { kind: 'single_choice', options }, createdAt: createdIso },
     ];
-
     sql.exec(
-      `INSERT INTO action_cards
-        (id, actor, sequence, status, dedupe_key, rounds_json, created_at, updated_at, expires_at)
+      `INSERT INTO action_cards (id, actor, sequence, status, dedupe_key, rounds_json, created_at, updated_at, expires_at)
        VALUES (?, ?, 'predetermined', 'open', ?, ?, ?, ?, ?)`,
       id,
       cleanActor,
@@ -213,8 +200,8 @@ export class UserStore extends DurableObject<Env> {
       now,
       expiresAt,
     );
-
     this.broadcastCardsChanged();
+
     return {
       ok: true,
       card: {
@@ -237,52 +224,25 @@ export class UserStore extends DurableObject<Env> {
     optionId: string,
   ): { ok: true; card: ActionCard; addedTodos: Todo[] } | CardMutationError {
     const now = Date.now();
-    this.expireStaleCards(now);
-    const sql = this.ctx.storage.sql;
-    const row = sql
-      .exec<CardRow>('SELECT * FROM action_cards WHERE id = ? LIMIT 1', cardId)
-      .toArray()[0];
-    if (!row) return { ok: false, code: 'not_found', message: 'Action card not found.' };
-    if (row.status !== 'open') {
-      return { ok: false, code: 'conflict', message: 'This card is no longer open.' };
-    }
+    const open = this.requireOpenCard(cardId, now);
+    if (!open.ok) return open;
 
-    const card = rowToCard(row);
-    const latestRound = card.rounds[card.rounds.length - 1];
-    if (!latestRound || latestRound.input.kind !== 'single_choice') {
-      return { ok: false, code: 'bad_request', message: 'Unsupported card round.' };
-    }
-
-    const option = latestRound.input.options.find((o) => o.id === optionId);
-    if (!option) {
+    const latest = open.card.rounds[open.card.rounds.length - 1];
+    const option = latest?.input.options.find((o) => o.id === optionId);
+    if (!option)
       return { ok: false, code: 'bad_request', message: 'Unknown option for this card.' };
-    }
 
     const applied = applyCardMutations(this.doc, option.mutations, now);
-    if (!applied.ok) {
-      return { ok: false, code: 'bad_request', message: applied.message };
-    }
+    if (!applied.ok) return { ok: false, code: 'bad_request', message: applied.message };
 
     if (applied.addedTodos.length > 0) {
       this.doc = applied.doc;
       this.persist();
       this.broadcastBoard();
     }
-
-    sql.exec(
-      "UPDATE action_cards SET status = 'applied', updated_at = ? WHERE id = ?",
-      now,
-      cardId,
-    );
-    this.broadcastCardsChanged();
-
     return {
       ok: true,
-      card: {
-        ...card,
-        status: 'applied',
-        updatedAt: new Date(now).toISOString(),
-      },
+      card: this.closeCard(open.card, 'applied', now),
       addedTodos: applied.addedTodos,
     };
   }
@@ -290,32 +250,35 @@ export class UserStore extends DurableObject<Env> {
   /** Dismisses an open Action Card without mutating the board. */
   dismissCard(cardId: string): { ok: true; card: ActionCard } | CardMutationError {
     const now = Date.now();
+    const open = this.requireOpenCard(cardId, now);
+    if (!open.ok) return open;
+    return { ok: true, card: this.closeCard(open.card, 'dismissed', now) };
+  }
+
+  private requireOpenCard(
+    cardId: string,
+    now: number,
+  ): { ok: true; card: ActionCard } | CardMutationError {
     this.expireStaleCards(now);
-    const sql = this.ctx.storage.sql;
-    const row = sql
+    const row = this.ctx.storage.sql
       .exec<CardRow>('SELECT * FROM action_cards WHERE id = ? LIMIT 1', cardId)
       .toArray()[0];
     if (!row) return { ok: false, code: 'not_found', message: 'Action card not found.' };
     if (row.status !== 'open') {
       return { ok: false, code: 'conflict', message: 'This card is no longer open.' };
     }
+    return { ok: true, card: rowToCard(row) };
+  }
 
-    sql.exec(
-      "UPDATE action_cards SET status = 'dismissed', updated_at = ? WHERE id = ?",
+  private closeCard(card: ActionCard, status: 'applied' | 'dismissed', now: number): ActionCard {
+    this.ctx.storage.sql.exec(
+      'UPDATE action_cards SET status = ?, updated_at = ? WHERE id = ?',
+      status,
       now,
-      cardId,
+      card.id,
     );
     this.broadcastCardsChanged();
-
-    const card = rowToCard(row);
-    return {
-      ok: true,
-      card: {
-        ...card,
-        status: 'dismissed',
-        updatedAt: new Date(now).toISOString(),
-      },
-    };
+    return { ...card, status, updatedAt: new Date(now).toISOString() };
   }
 
   /** Wipes the active document and its CRDT history, rotating `docId` for every device. */
