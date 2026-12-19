@@ -27,8 +27,8 @@ The home screen answers one question—*what do I do next?*—alongside a capped
 
 **Action Cards.** Instead of a chatbot sidebar or inline ghost autocompletion, background agents inspect board state and history to draft a dedicated, capped stack of **Action Cards** (ideally 2–5 cards, hard cap 10). Cards are composed of one or more **rounds**, where each round defines its own input shape:
 
-- **Single-round 1-tap actions** with crisp choices (`single_choice` / `multi_choice`) that preview and atomically apply `0..N` deterministic board updates (for example, *"Were you able to do X in the end, or do we need to reschedule?"* → Done / Reschedule / Drop).
-- **Multi-round & open-response cards** (`open_text`) that dispatch replies immediately and can expand into a focused, goal-anchored in-card thread—always resolving into a concrete board proposal and closing cleanly.
+- **Predetermined action sequences** (1-tap or fixed multi-step flows) with crisp choices (`single_choice` / `multi_choice`) that preview and atomically apply `0..N` deterministic board updates (for example, *"Were you able to do X in the end, or do we need to reschedule?"* → Done / Reschedule / Drop).
+- **Dynamic multi-round & open-response cards** (`open_text`) that notify the coach immediately and can expand into a focused, goal-anchored in-card thread—always resolving into a concrete board proposal and closing cleanly.
 
 Action Cards keep your board effortlessly up to date and help you spot behavioral patterns—always transparently and never overriding your agency.
 

@@ -17,9 +17,14 @@ Instead, Do Next introduces a dedicated **Action Cards** section.
 - **Drafted asynchronously in the background**: Agents inspect board status, scheduled Tasks, and history while the user goes about their day. When the user opens Do Next, cards are already prepared—no waiting on a spinner to "talk to an agent."
 - **Transparent and agency-preserving**: Every card clearly previews what board change it will apply before the user confirms. Dismissing or snoozing a card is always one tap.
 
-### Unified Round-Based Card Model
+### Round-Based Card Model
 
-An Action Card has **no fixed "card type."** Instead, every card is a container of one or more **rounds** (`turns`), and the **input shape belongs to each round**, allowing a single card to shift interaction style as it progresses (for example, an `open_text` question in Round 1 resolving to a `single_choice` confirmation in Round 2, or a `single_choice` _"Split smaller"_ tap leading to a `multi_choice` checklist in Round 2).
+Every Action Card is composed of one or more **rounds** (`turns`), and the **input shape belongs to each round**, allowing a multi-step card to shift interaction style as it progresses (for example, an `open_text` question in Round 1 resolving to a `single_choice` confirmation in Round 2, or a `single_choice` _"Split smaller"_ tap leading to a `multi_choice` checklist in Round 2).
+
+At the card level, cards fall into two patterns:
+
+- **Predetermined sequences**: Fixed 1-round or fixed multi-step flows whose allowed transitions and termination are decided up front (for example, a 1-tap check-in with `Done` / `Reschedule` / `Drop` that never turns into open chat).
+- **Dynamic multi-round cards**: Open-ended coaching cards where the coach decides follow-up rounds in response to the user, and which can **expand** into a focused, goal-anchored in-card thread—always terminating by compiling into a concrete `Apply` (`mutate`) proposal or closing cleanly (never becoming a persistent chatbot sidebar).
 
 #### Input Shapes (Per Round)
 
@@ -37,14 +42,13 @@ Every option or round submission maps to one of three deterministic effect kinds
 | **`reply`**     | Appends the user's choice or text and dispatches it **immediately** to the coach so the next round arrives live in seconds.                                                                                  | Open-text brain-dump, _"Adjust proposal"_, or _"Split smaller"_.                                                                                     |
 | **`open_flow`** | Opens a native UI flow prefilled with context (for decisions that need a human picker rather than an AI guess) and closes the card once completed.                                                           | `Reschedule` (time + reason picker), `Add next Task` (quick-add Task form for that To-Do).                                                           |
 
-#### Single-Round vs. Multi-Round & Expandable In-Card Threads
+#### Examples
 
-- **Single-round cards** resolve in one tap via `mutate` or `open_flow`—fast, quiet, zero wait.
-  - _Example_: _"Were you able to do 'Ask Marta for a referral' in the end, or do we need to reschedule?"_ → `Done` (`mutate`) / `Reschedule` (`open_flow`) / `Drop` (`mutate`)
-  - _Example_: _"All tasks for 'Plan dad's 70th birthday' are done. Ready to close it or add the next step?"_ → `Add next Task` (`open_flow`) / `Mark Done` (`mutate`) / `Leave Pending` (`mutate` 0)
-- **Multi-round & open-response cards** stay compact in the Home stack and can **expand** into a contained in-card thread when a topic genuinely needs back-and-forth (such as unpacking a stuck goal or refining a brain-dump). Unlike a persistent chatbot sidebar, every thread stays anchored to the card's specific goal and terminates cleanly by compiling into a concrete `Apply` (`mutate`) proposal or closing.
+- **Predetermined 1-tap check-in**: _"Were you able to do 'Ask Marta for a referral' in the end, or do we need to reschedule?"_ → `Done` (`mutate`) / `Reschedule` (`open_flow`) / `Drop` (`mutate`)
+- **Predetermined Pending To-Do follow-up**: _"All tasks for 'Plan dad's 70th birthday' are done. Ready to close it or add the next step?"_ → `Add next Task` (`open_flow`) / `Mark Done` (`mutate`) / `Leave Pending` (`mutate` 0)
+- **Dynamic open-response card**: _"What's on your mind right now with no clear follow-up?"_ → expands if needed for 1+ follow-up rounds, then resolves to a single `Apply` (`mutate`) confirmation and closes.
 
-> **Rollout phasing:** The initial implementation slice validates single-round `single_choice` + `mutate` cards end to end before layering on `multi_choice`, `open_text`, expandable multi-round threads, and `open_flow`.
+> **Rollout phasing:** The initial implementation slice validates single-round predetermined `single_choice` + `mutate` cards end to end before layering on `multi_choice`, `open_text`, dynamic expandable threads, and `open_flow`.
 
 ### Dual Purpose of Action Cards
 
