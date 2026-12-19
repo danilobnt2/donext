@@ -1,16 +1,8 @@
-import type { ActionCard, ApiError, CardMutation, CardOption, Todo } from '@donext/shared';
-import { useState } from 'preact/hooks';
-
-interface StatusNotice {
-  message: string;
-  showTodosLink: boolean;
-}
+import type { CardMutation } from '@donext/shared';
+import type { CardsController } from './use-cards';
 
 interface HomeViewProps {
-  cards: ActionCard[] | null;
-  loadError: string | null;
-  onCardRemoved: (cardId: string) => void;
-  onRefreshCards: () => void;
+  cards: CardsController;
   onViewTodos: () => void;
 }
 
@@ -21,83 +13,8 @@ function describeMutation(mutation: CardMutation): string {
   }
 }
 
-export function HomeView({
-  cards,
-  loadError,
-  onCardRemoved,
-  onRefreshCards,
-  onViewTodos,
-}: HomeViewProps) {
-  const [busyCardId, setBusyCardId] = useState<string | null>(null);
-  const [cardErrors, setCardErrors] = useState<Record<string, string>>({});
-  const [notice, setNotice] = useState<StatusNotice | null>(null);
-
-  function clearCardError(cardId: string) {
-    setCardErrors((prev) => {
-      if (!(cardId in prev)) return prev;
-      const next = { ...prev };
-      delete next[cardId];
-      return next;
-    });
-  }
-
-  async function applyOption(cardId: string, option: CardOption) {
-    if (busyCardId) return;
-    setBusyCardId(cardId);
-    clearCardError(cardId);
-    try {
-      const res = await fetch(`/api/v1/cards/${encodeURIComponent(cardId)}/action`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ optionId: option.id }),
-      });
-      if (!res.ok) {
-        const body = (await res.json().catch(() => null)) as ApiError | null;
-        throw new Error(body?.error.message ?? `Request failed (${res.status}).`);
-      }
-      const data = (await res.json()) as { addedTodos: Todo[] };
-      onCardRemoved(cardId);
-      if (data.addedTodos.length === 1) {
-        setNotice({
-          message: `Added "${data.addedTodos[0]!.title}" to To-Dos.`,
-          showTodosLink: true,
-        });
-      } else if (data.addedTodos.length > 1) {
-        setNotice({ message: `Added ${data.addedTodos.length} To-Dos.`, showTodosLink: true });
-      } else {
-        setNotice({ message: 'Card resolved.', showTodosLink: false });
-      }
-      onRefreshCards();
-    } catch (e) {
-      setCardErrors((prev) => ({ ...prev, [cardId]: (e as Error).message }));
-      onRefreshCards();
-    } finally {
-      setBusyCardId(null);
-    }
-  }
-
-  async function dismissCard(cardId: string) {
-    if (busyCardId) return;
-    setBusyCardId(cardId);
-    clearCardError(cardId);
-    try {
-      const res = await fetch(`/api/v1/cards/${encodeURIComponent(cardId)}/dismiss`, {
-        method: 'POST',
-      });
-      if (!res.ok) {
-        const body = (await res.json().catch(() => null)) as ApiError | null;
-        throw new Error(body?.error.message ?? `Request failed (${res.status}).`);
-      }
-      onCardRemoved(cardId);
-      setNotice({ message: 'Card dismissed.', showTodosLink: false });
-      onRefreshCards();
-    } catch (e) {
-      setCardErrors((prev) => ({ ...prev, [cardId]: (e as Error).message }));
-      onRefreshCards();
-    } finally {
-      setBusyCardId(null);
-    }
-  }
+export function HomeView({ cards, onViewTodos }: HomeViewProps) {
+  const { items, loadError, busyCardId, cardErrors, notice, applyOption, dismissCard } = cards;
 
   return (
     <section class="home-section" aria-labelledby="cards-heading">
@@ -114,7 +31,7 @@ export function HomeView({
 
       <div class="section-head">
         <h2 id="cards-heading">
-          Action Cards{cards && cards.length > 0 ? ` · ${cards.length}` : ''}
+          Action Cards{items && items.length > 0 ? ` · ${items.length}` : ''}
         </h2>
         <span class="section-meta">Cap 10</span>
       </div>
@@ -124,8 +41,8 @@ export function HomeView({
           Could not load Action Cards: {loadError}
         </p>
       )}
-      {cards === null && !loadError && <p class="muted">Loading…</p>}
-      {cards?.length === 0 && (
+      {items === null && !loadError && <p class="muted">Loading…</p>}
+      {items?.length === 0 && (
         <div class="empty-card">
           <p class="empty-title">All caught up</p>
           <p class="muted">
@@ -135,9 +52,9 @@ export function HomeView({
         </div>
       )}
 
-      {cards && cards.length > 0 && (
+      {items && items.length > 0 && (
         <div class="cards">
-          {cards.map((card) => {
+          {items.map((card) => {
             const latestRound = card.rounds[card.rounds.length - 1];
             if (!latestRound) return null;
             const options = latestRound.input.options;

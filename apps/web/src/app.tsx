@@ -1,8 +1,9 @@
-import type { ActionCard, AuthUser, Todo } from '@donext/shared';
-import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
-import { BoardClient, clearCachedBoard } from './board-client';
+import type { AuthUser } from '@donext/shared';
+import { useCallback, useEffect, useState } from 'preact/hooks';
 import { HomeView } from './home-view';
 import { TodosView } from './todos-view';
+import { useCards } from './use-cards';
+import { useTodos } from './use-todos';
 
 type Route = 'home' | 'todos';
 
@@ -14,13 +15,10 @@ export function App() {
   const [route, setRoute] = useState<Route>(() => routeFromPath(location.pathname));
   const [user, setUser] = useState<AuthUser | null | undefined>(undefined);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [todos, setTodos] = useState<Todo[] | null>(null);
-  const [todosError, setTodosError] = useState<string | null>(null);
-  const [cards, setCards] = useState<ActionCard[] | null>(null);
-  const [cardsError, setCardsError] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
-  const clientRef = useRef<BoardClient | null>(null);
-  const cardsReqSeq = useRef(0);
+
+  const cards = useCards(user?.id);
+  const todos = useTodos(user?.id, cards.refresh);
 
   useEffect(() => {
     const onPopState = () => setRoute(routeFromPath(location.pathname));
@@ -28,30 +26,15 @@ export function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  const navigate = useCallback((next: Route) => {
-    const targetPath = next === 'todos' ? '/todos' : '/';
-    if (location.pathname !== targetPath) history.pushState(null, '', targetPath);
-    setRoute(next);
-  }, []);
-
-  const refreshCards = useCallback(async () => {
-    const seq = ++cardsReqSeq.current;
-    try {
-      const res = await fetch('/api/v1/cards', { cache: 'no-store' });
-      if (seq !== cardsReqSeq.current) return;
-      if (res.status === 401) {
-        setCards([]);
-        return;
-      }
-      if (!res.ok) throw new Error(`Request failed (${res.status}).`);
-      const body = (await res.json()) as { cards: ActionCard[] };
-      if (seq !== cardsReqSeq.current) return;
-      setCards(body.cards);
-      setCardsError(null);
-    } catch (e) {
-      if (seq === cardsReqSeq.current) setCardsError((e as Error).message);
-    }
-  }, []);
+  const navigate = useCallback(
+    (next: Route) => {
+      const targetPath = next === 'todos' ? '/todos' : '/';
+      if (location.pathname !== targetPath) history.pushState(null, '', targetPath);
+      setRoute(next);
+      if (next !== 'home') cards.clearNotice();
+    },
+    [cards.clearNotice],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -75,31 +58,10 @@ export function App() {
     };
   }, []);
 
-  useEffect(() => {
-    if (!user) return;
-    setTodos(null);
-    setTodosError(null);
-    setCards(null);
-    setCardsError(null);
-    void refreshCards();
-    const client = new BoardClient(user.id, setTodos, setTodosError, () => {
-      void refreshCards();
-    });
-    clientRef.current = client;
-    void client.start();
-    return () => {
-      cardsReqSeq.current++;
-      client.stop();
-      clientRef.current = null;
-    };
-  }, [user?.id, refreshCards]);
-
   async function onSignOut() {
     if (!user || signingOut) return;
     setSigningOut(true);
-    clientRef.current?.stop();
-    clientRef.current = null;
-    await clearCachedBoard(user.id);
+    await todos.disconnectAndClear();
     const res = await fetch('/api/v1/auth/logout', { method: 'POST' }).catch(() => null);
     const body = res?.ok
       ? ((await res.json().catch(() => null)) as { logoutUrl?: string } | null)
@@ -108,9 +70,6 @@ export function App() {
       location.assign(body.logoutUrl);
       return;
     }
-    setTodos(null);
-    setCards(null);
-    setCardsError(null);
     setSigningOut(false);
     setUser(null);
   }
@@ -122,8 +81,6 @@ export function App() {
     event.preventDefault();
     navigate(next);
   }
-
-  const openCardCount = cards?.length ?? 0;
 
   return (
     <main class={`page${user ? ' has-nav' : ''}`}>
@@ -152,14 +109,14 @@ export function App() {
                       <path d="M4 10.5 12 4l8 6.5V19a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 19v-8.5Z" />
                       <path d="M9.5 20.5v-6h5v6" />
                     </svg>
-                    {openCardCount > 0 && (
-                      <span class="nav-badge mobile-badge">{openCardCount}</span>
+                    {cards.openCount > 0 && (
+                      <span class="nav-badge mobile-badge">{cards.openCount}</span>
                     )}
                   </span>
                   <span class="nav-label">Home</span>
-                  {openCardCount > 0 && (
-                    <span class="nav-badge desktop-badge" aria-label={`${openCardCount} open`}>
-                      {openCardCount}
+                  {cards.openCount > 0 && (
+                    <span class="nav-badge desktop-badge" aria-label={`${cards.openCount} open`}>
+                      {cards.openCount}
                     </span>
                   )}
                 </a>
@@ -236,30 +193,9 @@ export function App() {
         </section>
       )}
 
-      {user && route === 'home' && (
-        <HomeView
-          cards={cards}
-          loadError={cardsError}
-          onCardRemoved={(id) =>
-            setCards((prev) => (prev ? prev.filter((c) => c.id !== id) : prev))
-          }
-          onRefreshCards={() => void refreshCards()}
-          onViewTodos={() => navigate('todos')}
-        />
-      )}
+      {user && route === 'home' && <HomeView cards={cards} onViewTodos={() => navigate('todos')} />}
 
-      {user && route === 'todos' && (
-        <TodosView
-          todos={todos}
-          loadError={todosError}
-          onCreateTodo={(t) =>
-            clientRef.current
-              ? clientRef.current.createTodo(t)
-              : Promise.resolve({ ok: false as const, message: 'Board is still loading.' })
-          }
-          onDeleteAll={() => clientRef.current?.deleteAllTodos() ?? Promise.resolve()}
-        />
-      )}
+      {user && route === 'todos' && <TodosView todos={todos} />}
     </main>
   );
 }
