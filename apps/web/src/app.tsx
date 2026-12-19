@@ -1,24 +1,10 @@
-import {
-  checkTitle,
-  type ActionCard,
-  type ApiError,
-  type AuthUser,
-  type CardOption,
-  type Todo,
-  type TodoState,
-} from '@donext/shared';
+import type { ActionCard, AuthUser, Todo } from '@donext/shared';
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { BoardClient, clearCachedBoard } from './board-client';
-import { HomeView, type HomeStatusNotice } from './home-view';
+import { HomeView } from './home-view';
+import { TodosView } from './todos-view';
 
 type Route = 'home' | 'todos';
-
-const STATE_LABELS: Record<TodoState, string> = {
-  new: 'New',
-  active: 'Active',
-  pending: 'Pending',
-  done: 'Done',
-};
 
 function routeFromPath(pathname: string): Route {
   return pathname === '/todos' ? 'todos' : 'home';
@@ -29,17 +15,9 @@ export function App() {
   const [user, setUser] = useState<AuthUser | null | undefined>(undefined);
   const [authError, setAuthError] = useState<string | null>(null);
   const [todos, setTodos] = useState<Todo[] | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [todosError, setTodosError] = useState<string | null>(null);
   const [cards, setCards] = useState<ActionCard[] | null>(null);
   const [cardsError, setCardsError] = useState<string | null>(null);
-  const [busyCardId, setBusyCardId] = useState<string | null>(null);
-  const [cardErrors, setCardErrors] = useState<Record<string, string>>({});
-  const [homeNotice, setHomeNotice] = useState<HomeStatusNotice | null>(null);
-  const [title, setTitle] = useState('');
-  const [formError, setFormError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [confirmingDelete, setConfirmingDelete] = useState(false);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
   const clientRef = useRef<BoardClient | null>(null);
   const cardsReqSeq = useRef(0);
@@ -52,11 +30,8 @@ export function App() {
 
   const navigate = useCallback((next: Route) => {
     const targetPath = next === 'todos' ? '/todos' : '/';
-    if (location.pathname !== targetPath) {
-      history.pushState(null, '', targetPath);
-    }
+    if (location.pathname !== targetPath) history.pushState(null, '', targetPath);
     setRoute(next);
-    if (next !== 'home') setHomeNotice(null);
   }, []);
 
   const refreshCards = useCallback(async () => {
@@ -74,9 +49,7 @@ export function App() {
       setCards(body.cards);
       setCardsError(null);
     } catch (e) {
-      if (seq === cardsReqSeq.current) {
-        setCardsError((e as Error).message);
-      }
+      if (seq === cardsReqSeq.current) setCardsError((e as Error).message);
     }
   }, []);
 
@@ -105,13 +78,11 @@ export function App() {
   useEffect(() => {
     if (!user) return;
     setTodos(null);
-    setLoadError(null);
+    setTodosError(null);
     setCards(null);
     setCardsError(null);
-    setCardErrors({});
-    setHomeNotice(null);
     void refreshCards();
-    const client = new BoardClient(user.id, setTodos, setLoadError, () => {
+    const client = new BoardClient(user.id, setTodos, setTodosError, () => {
       void refreshCards();
     });
     clientRef.current = client;
@@ -122,104 +93,6 @@ export function App() {
       clientRef.current = null;
     };
   }, [user?.id, refreshCards]);
-
-  async function onSubmit(event: Event) {
-    event.preventDefault();
-    const check = checkTitle(title);
-    if (!check.ok) return setFormError(check.message);
-    if (!clientRef.current) return;
-    setSaving(true);
-    setFormError(null);
-    try {
-      const res = await clientRef.current.createTodo(check.title);
-      if (!res.ok) return setFormError(res.message);
-      setTitle('');
-    } catch (e) {
-      setFormError((e as Error).message);
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function onDeleteAll() {
-    if (!clientRef.current) return;
-    setDeleteError(null);
-    try {
-      await clientRef.current.deleteAllTodos();
-      setConfirmingDelete(false);
-    } catch (e) {
-      setDeleteError((e as Error).message);
-    }
-  }
-
-  async function onApplyOption(cardId: string, option: CardOption) {
-    if (busyCardId) return;
-    setBusyCardId(cardId);
-    setCardErrors((prev) => {
-      const next = { ...prev };
-      delete next[cardId];
-      return next;
-    });
-    try {
-      const res = await fetch(`/api/v1/cards/${encodeURIComponent(cardId)}/action`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ optionId: option.id }),
-      });
-      if (!res.ok) {
-        const body = (await res.json().catch(() => null)) as ApiError | null;
-        throw new Error(body?.error.message ?? `Request failed (${res.status}).`);
-      }
-      const data = (await res.json()) as { addedTodos: Todo[] };
-      setCards((prev) => (prev ? prev.filter((c) => c.id !== cardId) : prev));
-      if (data.addedTodos.length === 1) {
-        setHomeNotice({
-          message: `Added "${data.addedTodos[0]!.title}" to To-Dos.`,
-          showTodosLink: true,
-        });
-      } else if (data.addedTodos.length > 1) {
-        setHomeNotice({
-          message: `Added ${data.addedTodos.length} To-Dos.`,
-          showTodosLink: true,
-        });
-      } else {
-        setHomeNotice({ message: 'Card resolved.', showTodosLink: false });
-      }
-      void refreshCards();
-    } catch (e) {
-      setCardErrors((prev) => ({ ...prev, [cardId]: (e as Error).message }));
-      void refreshCards();
-    } finally {
-      setBusyCardId(null);
-    }
-  }
-
-  async function onDismissCard(cardId: string) {
-    if (busyCardId) return;
-    setBusyCardId(cardId);
-    setCardErrors((prev) => {
-      const next = { ...prev };
-      delete next[cardId];
-      return next;
-    });
-    try {
-      const res = await fetch(`/api/v1/cards/${encodeURIComponent(cardId)}/dismiss`, {
-        method: 'POST',
-      });
-      if (!res.ok) {
-        const body = (await res.json().catch(() => null)) as ApiError | null;
-        throw new Error(body?.error.message ?? `Request failed (${res.status}).`);
-      }
-      setCards((prev) => (prev ? prev.filter((c) => c.id !== cardId) : prev));
-      setHomeNotice({ message: 'Card dismissed.', showTodosLink: false });
-      void refreshCards();
-    } catch (e) {
-      setCardErrors((prev) => ({ ...prev, [cardId]: (e as Error).message }));
-      void refreshCards();
-    } finally {
-      setBusyCardId(null);
-    }
-  }
 
   async function onSignOut() {
     if (!user || signingOut) return;
@@ -238,12 +111,6 @@ export function App() {
     setTodos(null);
     setCards(null);
     setCardsError(null);
-    setCardErrors({});
-    setHomeNotice(null);
-    setTitle('');
-    setFormError(null);
-    setConfirmingDelete(false);
-    setDeleteError(null);
     setSigningOut(false);
     setUser(null);
   }
@@ -328,8 +195,7 @@ export function App() {
             </button>
           )}
         </div>
-        {!user && <p class="lead">To-Dos are outcomes you want to reach.</p>}
-        {user && route === 'todos' && <p class="lead">To-Dos are outcomes you want to reach.</p>}
+        {(!user || route === 'todos') && <p class="lead">To-Dos are outcomes you want to reach.</p>}
       </header>
 
       {user === undefined && <p class="muted">Loading…</p>}
@@ -374,87 +240,25 @@ export function App() {
         <HomeView
           cards={cards}
           loadError={cardsError}
-          busyCardId={busyCardId}
-          cardErrors={cardErrors}
-          notice={homeNotice}
-          onApplyOption={onApplyOption}
-          onDismissCard={onDismissCard}
+          onCardRemoved={(id) =>
+            setCards((prev) => (prev ? prev.filter((c) => c.id !== id) : prev))
+          }
+          onRefreshCards={() => void refreshCards()}
           onViewTodos={() => navigate('todos')}
         />
       )}
 
       {user && route === 'todos' && (
-        <>
-          <form class="new-todo" onSubmit={onSubmit} noValidate>
-            <label for="title">New To-Do</label>
-            <div class="row">
-              <input
-                id="title"
-                name="title"
-                value={title}
-                onInput={(e) => setTitle(e.currentTarget.value)}
-                placeholder="Plan dad's 70th birthday"
-                autocomplete="off"
-                aria-invalid={formError !== null}
-                aria-describedby={formError ? 'title-error' : undefined}
-              />
-              <button type="submit" disabled={saving || todos === null}>
-                Add
-              </button>
-            </div>
-            {formError && (
-              <p id="title-error" class="error" role="alert">
-                {formError}
-              </p>
-            )}
-          </form>
-
-          <section aria-labelledby="todos-heading">
-            <div class="section-head">
-              <h2 id="todos-heading">To-Dos</h2>
-              {todos && todos.length > 0 && !confirmingDelete && (
-                <button type="button" class="quiet" onClick={() => setConfirmingDelete(true)}>
-                  Delete all
-                </button>
-              )}
-            </div>
-            {confirmingDelete && (
-              <div class="confirm" role="group" aria-labelledby="confirm-text">
-                <p id="confirm-text">Delete all {todos?.length} To-Dos? This can't be undone.</p>
-                <div class="row">
-                  <button type="button" class="danger" onClick={onDeleteAll}>
-                    Delete all
-                  </button>
-                  <button type="button" class="quiet" onClick={() => setConfirmingDelete(false)}>
-                    Cancel
-                  </button>
-                </div>
-                {deleteError && (
-                  <p class="error" role="alert">
-                    {deleteError}
-                  </p>
-                )}
-              </div>
-            )}
-            {loadError && (
-              <p class="error" role="alert">
-                Could not load To-Dos: {loadError}
-              </p>
-            )}
-            {todos === null && !loadError && <p class="muted">Loading…</p>}
-            {todos?.length === 0 && <p class="muted">Nothing yet. Add your first To-Do above.</p>}
-            {todos && todos.length > 0 && (
-              <ul class="todos">
-                {todos.map((todo) => (
-                  <li key={todo.id}>
-                    <span class="title">{todo.title}</span>
-                    <span class={`state state-${todo.state}`}>{STATE_LABELS[todo.state]}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-        </>
+        <TodosView
+          todos={todos}
+          loadError={todosError}
+          onCreateTodo={(t) =>
+            clientRef.current
+              ? clientRef.current.createTodo(t)
+              : Promise.resolve({ ok: false as const, message: 'Board is still loading.' })
+          }
+          onDeleteAll={() => clientRef.current?.deleteAllTodos() ?? Promise.resolve()}
+        />
       )}
     </main>
   );

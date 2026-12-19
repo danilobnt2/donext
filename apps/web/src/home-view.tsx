@@ -1,6 +1,7 @@
-import type { ActionCard, CardMutation, CardOption } from '@donext/shared';
+import type { ActionCard, ApiError, CardMutation, CardOption, Todo } from '@donext/shared';
+import { useState } from 'preact/hooks';
 
-export interface HomeStatusNotice {
+interface StatusNotice {
   message: string;
   showTodosLink: boolean;
 }
@@ -8,11 +9,8 @@ export interface HomeStatusNotice {
 interface HomeViewProps {
   cards: ActionCard[] | null;
   loadError: string | null;
-  busyCardId: string | null;
-  cardErrors: Record<string, string>;
-  notice: HomeStatusNotice | null;
-  onApplyOption: (cardId: string, option: CardOption) => void;
-  onDismissCard: (cardId: string) => void;
+  onCardRemoved: (cardId: string) => void;
+  onRefreshCards: () => void;
   onViewTodos: () => void;
 }
 
@@ -26,13 +24,81 @@ function describeMutation(mutation: CardMutation): string {
 export function HomeView({
   cards,
   loadError,
-  busyCardId,
-  cardErrors,
-  notice,
-  onApplyOption,
-  onDismissCard,
+  onCardRemoved,
+  onRefreshCards,
   onViewTodos,
 }: HomeViewProps) {
+  const [busyCardId, setBusyCardId] = useState<string | null>(null);
+  const [cardErrors, setCardErrors] = useState<Record<string, string>>({});
+  const [notice, setNotice] = useState<StatusNotice | null>(null);
+
+  function clearCardError(cardId: string) {
+    setCardErrors((prev) => {
+      if (!(cardId in prev)) return prev;
+      const next = { ...prev };
+      delete next[cardId];
+      return next;
+    });
+  }
+
+  async function applyOption(cardId: string, option: CardOption) {
+    if (busyCardId) return;
+    setBusyCardId(cardId);
+    clearCardError(cardId);
+    try {
+      const res = await fetch(`/api/v1/cards/${encodeURIComponent(cardId)}/action`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ optionId: option.id }),
+      });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => null)) as ApiError | null;
+        throw new Error(body?.error.message ?? `Request failed (${res.status}).`);
+      }
+      const data = (await res.json()) as { addedTodos: Todo[] };
+      onCardRemoved(cardId);
+      if (data.addedTodos.length === 1) {
+        setNotice({
+          message: `Added "${data.addedTodos[0]!.title}" to To-Dos.`,
+          showTodosLink: true,
+        });
+      } else if (data.addedTodos.length > 1) {
+        setNotice({ message: `Added ${data.addedTodos.length} To-Dos.`, showTodosLink: true });
+      } else {
+        setNotice({ message: 'Card resolved.', showTodosLink: false });
+      }
+      onRefreshCards();
+    } catch (e) {
+      setCardErrors((prev) => ({ ...prev, [cardId]: (e as Error).message }));
+      onRefreshCards();
+    } finally {
+      setBusyCardId(null);
+    }
+  }
+
+  async function dismissCard(cardId: string) {
+    if (busyCardId) return;
+    setBusyCardId(cardId);
+    clearCardError(cardId);
+    try {
+      const res = await fetch(`/api/v1/cards/${encodeURIComponent(cardId)}/dismiss`, {
+        method: 'POST',
+      });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => null)) as ApiError | null;
+        throw new Error(body?.error.message ?? `Request failed (${res.status}).`);
+      }
+      onCardRemoved(cardId);
+      setNotice({ message: 'Card dismissed.', showTodosLink: false });
+      onRefreshCards();
+    } catch (e) {
+      setCardErrors((prev) => ({ ...prev, [cardId]: (e as Error).message }));
+      onRefreshCards();
+    } finally {
+      setBusyCardId(null);
+    }
+  }
+
   return (
     <section class="home-section" aria-labelledby="cards-heading">
       {notice && (
@@ -87,7 +153,7 @@ export function HomeView({
                   <button
                     type="button"
                     class="link-btn subtle"
-                    onClick={() => onDismissCard(card.id)}
+                    onClick={() => void dismissCard(card.id)}
                     disabled={isBusy}
                   >
                     Dismiss
@@ -132,7 +198,7 @@ export function HomeView({
                       type="button"
                       class={option.id === primaryOptionId ? '' : 'quiet'}
                       disabled={isBusy}
-                      onClick={() => onApplyOption(card.id, option)}
+                      onClick={() => void applyOption(card.id, option)}
                     >
                       {option.label}
                     </button>
