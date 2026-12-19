@@ -1,4 +1,5 @@
 export * from './automerge';
+export * from './card';
 export * from './todo';
 
 /** Largest WebSocket sync frame accepted, in bytes. */
@@ -10,13 +11,13 @@ export interface AuthUser {
   name: string;
 }
 
-export type ApiErrorCode = 'bad_request' | 'not_found' | 'unauthorized';
+export type ApiErrorCode = 'bad_request' | 'conflict' | 'not_found' | 'unauthorized';
 
 export interface ApiError {
   error: { code: ApiErrorCode; message: string };
 }
 
-export type Frame = { kind: 'sync' | 'reset'; docId: string; data: Uint8Array };
+export type Frame = { kind: 'sync' | 'reset' | 'cards'; docId: string; data: Uint8Array };
 
 export function encodeFrame(kind: Frame['kind'], docId: string, data?: Uint8Array): Uint8Array {
   const prefix = `${kind}:${docId}\n`;
@@ -32,6 +33,6 @@ export function decodeFrame(bytes: Uint8Array): Frame | null {
   const header = String.fromCharCode(...bytes.subarray(0, nl));
   const sep = header.indexOf(':');
   const kind = header.slice(0, sep);
-  if (kind !== 'sync' && kind !== 'reset') return null;
+  if (kind !== 'sync' && kind !== 'reset' && kind !== 'cards') return null;
   return { kind, docId: header.slice(sep + 1), data: bytes.subarray(nl + 1) };
 }

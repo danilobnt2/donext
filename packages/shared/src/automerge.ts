@@ -1,5 +1,6 @@
 import * as Automerge from '@automerge/automerge/slim';
 import { monotonicFactory } from 'ulid';
+import type { CardMutation } from './card';
 import { checkTitle, TODO_LIMIT, TODO_STATES, type Todo, type TodoState } from './todo';
 
 export type AutomergeTodo = {
@@ -76,6 +77,45 @@ export function addTodo(
     draft.todos[todo.id] = toAutomergeTodo(todo);
   });
   return { ok: true, doc: nextDoc, todo };
+}
+
+/** Validates and applies 0..N Action Card mutations atomically in a single Automerge change. */
+export function applyCardMutations(
+  doc: Automerge.Doc<BoardDoc>,
+  mutations: readonly CardMutation[],
+  now: number = Date.now(),
+): { ok: true; doc: Automerge.Doc<BoardDoc>; addedTodos: Todo[] } | { ok: false; message: string } {
+  if (mutations.length === 0) {
+    return { ok: true, doc, addedTodos: [] };
+  }
+
+  const newTitles: string[] = [];
+  for (const mutation of mutations) {
+    if (mutation.kind === 'add_todo') {
+      const checked = checkTitle(mutation.title);
+      if (!checked.ok) return checked;
+      newTitles.push(checked.title);
+    }
+  }
+
+  if (Object.keys(doc.todos).length + newTitles.length > TODO_LIMIT) {
+    return { ok: false, message: 'This board is full.' };
+  }
+
+  const createdAt = new Date(now).toISOString();
+  const addedTodos: Todo[] = newTitles.map((title) => ({
+    id: nextUlid(now),
+    title,
+    state: 'new',
+    createdAt,
+  }));
+
+  const nextDoc = Automerge.change(Automerge.clone(doc), (draft) => {
+    for (const todo of addedTodos) {
+      draft.todos[todo.id] = toAutomergeTodo(todo);
+    }
+  });
+  return { ok: true, doc: nextDoc, addedTodos };
 }
 
 /** Checks that a candidate Automerge document satisfies the board schema, field rules and cap. */
