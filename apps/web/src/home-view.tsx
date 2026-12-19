@@ -1,16 +1,9 @@
-import type { CardMutation } from '@donext/shared';
+import { ActionCardItem } from './action-card';
 import type { CardsController } from './use-cards';
 
 interface HomeViewProps {
   cards: CardsController;
   onViewTodos: () => void;
-}
-
-function describeMutation(mutation: CardMutation): string {
-  switch (mutation.kind) {
-    case 'add_todo':
-      return mutation.title;
-  }
 }
 
 export function HomeView({ cards, onViewTodos }: HomeViewProps) {
@@ -54,82 +47,16 @@ export function HomeView({ cards, onViewTodos }: HomeViewProps) {
 
       {items && items.length > 0 && (
         <div class="cards">
-          {items.map((card) => {
-            const latestRound = card.rounds[card.rounds.length - 1];
-            if (!latestRound) return null;
-            const options = latestRound.input.options;
-            const mutatingOptions = options.filter((o) => o.mutations.length > 0);
-            const primaryOptionId = mutatingOptions[0]?.id ?? options[0]?.id;
-            const isBusy = busyCardId === card.id;
-            const error = cardErrors[card.id];
-
-            return (
-              <article key={card.id} class="card">
-                <div class="card-meta">
-                  <span class="actor-chip">{card.actor}</span>
-                  <button
-                    type="button"
-                    class="link-btn subtle"
-                    onClick={() => void dismissCard(card.id)}
-                    disabled={isBusy}
-                  >
-                    Dismiss
-                  </button>
-                </div>
-
-                <p class="card-message">{latestRound.message}</p>
-
-                {mutatingOptions.length === 1 && (
-                  <div class="mutation-preview">
-                    <span class="preview-label">
-                      {mutatingOptions[0]!.mutations.length === 1
-                        ? 'Will add To-Do'
-                        : `Will add ${mutatingOptions[0]!.mutations.length} To-Dos`}
-                    </span>
-                    <ul class="preview-list">
-                      {mutatingOptions[0]!.mutations.map((m, i) => (
-                        <li key={i}>{describeMutation(m)}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-
-                {mutatingOptions.length > 1 && (
-                  <div class="mutation-preview">
-                    <span class="preview-label">Proposed board updates</span>
-                    <ul class="preview-list">
-                      {mutatingOptions.map((opt) => (
-                        <li key={opt.id}>
-                          <strong>{opt.label}:</strong>{' '}
-                          {opt.mutations.map(describeMutation).join(', ')}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-
-                <div class="card-actions">
-                  {options.map((option) => (
-                    <button
-                      key={option.id}
-                      type="button"
-                      class={option.id === primaryOptionId ? '' : 'quiet'}
-                      disabled={isBusy}
-                      onClick={() => void applyOption(card.id, option)}
-                    >
-                      {option.label}
-                    </button>
-                  ))}
-                </div>
-
-                {error && (
-                  <p class="error" role="alert">
-                    {error}
-                  </p>
-                )}
-              </article>
-            );
-          })}
+          {items.map((card) => (
+            <ActionCardItem
+              key={card.id}
+              card={card}
+              busy={busyCardId === card.id}
+              error={cardErrors[card.id]}
+              onApplyOption={(id, option) => void applyOption(id, option)}
+              onDismiss={(id) => void dismissCard(id)}
+            />
+          ))}
         </div>
       )}
     </section>
