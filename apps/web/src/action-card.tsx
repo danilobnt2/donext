@@ -1,4 +1,4 @@
-import type { ActionCard, CardMutation, CardOption } from '@donext/shared';
+import { describeCardMutation, type ActionCard, type CardOption } from '@donext/shared';
 
 interface ActionCardItemProps {
   card: ActionCard;
@@ -6,13 +6,6 @@ interface ActionCardItemProps {
   error?: string | undefined;
   onApplyOption: (cardId: string, option: CardOption) => void;
   onDismiss: (cardId: string) => void;
-}
-
-function describeMutation(mutation: CardMutation): string {
-  switch (mutation.kind) {
-    case 'add_todo':
-      return `Add To-Do: ${mutation.title}`;
-  }
 }
 
 export function ActionCardItem({
@@ -52,7 +45,7 @@ export function ActionCardItem({
           </span>
           <ul class="preview-list">
             {mutatingOptions[0]!.mutations.map((m, i) => (
-              <li key={i}>{describeMutation(m)}</li>
+              <li key={i}>{describeCardMutation(m)}</li>
             ))}
           </ul>
         </div>
@@ -64,7 +57,7 @@ export function ActionCardItem({
           <ul class="preview-list">
             {mutatingOptions.map((opt) => (
               <li key={opt.id}>
-                <strong>{opt.label}:</strong> {opt.mutations.map(describeMutation).join('; ')}
+                <strong>{opt.label}:</strong> {opt.mutations.map(describeCardMutation).join('; ')}
               </li>
             ))}
           </ul>

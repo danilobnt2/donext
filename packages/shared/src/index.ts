@@ -1,5 +1,6 @@
 export * from './automerge';
 export * from './card';
+export * from './card-mutations';
 export * from './todo';
 
 /** Largest WebSocket sync frame accepted, in bytes. */

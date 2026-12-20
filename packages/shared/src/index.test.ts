@@ -10,9 +10,11 @@ import {
   checkTitle,
   createBoard,
   decodeFrame,
+  describeCardMutation,
   encodeFrame,
   listTodos,
   normalizeActor,
+  normalizeCardMutation,
   validateDraftCardInput,
   type BoardDoc,
 } from './index';
@@ -225,5 +227,16 @@ describe('validateDraftCardInput', () => {
     ).toBe(false);
     expect(normalizeActor('  Claude  ')).toBe('Claude');
     expect(normalizeActor('   ', 'mcp')).toBe('mcp');
+  });
+
+  it('normalizes and describes card mutations via the handler registry', () => {
+    expect(normalizeCardMutation({ kind: 'add_todo', title: '  Call dentist  ' })).toEqual({
+      ok: true,
+      value: { kind: 'add_todo', title: 'Call dentist' },
+    });
+    expect(normalizeCardMutation({ kind: 'add_todo', title: '   ' }).ok).toBe(false);
+    expect(describeCardMutation({ kind: 'add_todo', title: 'Call dentist' })).toBe(
+      'Add To-Do: Call dentist',
+    );
   });
 });

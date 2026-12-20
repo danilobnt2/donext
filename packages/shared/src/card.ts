@@ -1,6 +1,6 @@
 import { monotonicFactory } from 'ulid';
 import * as z from 'zod';
-import { checkTitle } from './todo';
+import { normalizeCardMutation } from './card-mutations';
 
 const nextCardUlid = monotonicFactory();
 
@@ -170,9 +170,9 @@ export function validateDraftCardInput(input: unknown, now: number = Date.now())
 
     const mutations: CardMutation[] = [];
     for (const m of opt.mutations ?? []) {
-      const checked = checkTitle(m.title);
+      const checked = normalizeCardMutation(m);
       if (!checked.ok) return checked;
-      mutations.push({ kind: 'add_todo', title: checked.title });
+      mutations.push(checked.value);
     }
     options.push({ id: idCheck.value, label: label.value, effect: 'mutate', mutations });
   }
