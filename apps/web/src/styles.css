@@ -10,9 +10,6 @@
   --accent-ink: #ffffff;
   --warn-ground: #fdead7;
   --warn-ink: #7a2e05;
-  --ok-ground: #e7f6ec;
-  --ok-line: #b7e4c7;
-  --ok-ink: #14532d;
   --danger: #b42318;
   --chip: #e6e8e3;
   color-scheme: light;
@@ -464,20 +461,6 @@ button.danger {
 
 .home-section .section-head {
   margin-bottom: 0;
-}
-
-.status-banner {
-  background: var(--ok-ground);
-  color: var(--ok-ink);
-  border: 1px solid var(--ok-line);
-  border-radius: 14px;
-  padding: 10px 14px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  font-size: 14px;
-  font-weight: 500;
 }
 
 .empty-card {

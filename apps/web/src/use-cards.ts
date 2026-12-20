@@ -1,10 +1,5 @@
-import type { ActionCard, ApiError, CardOption, Todo } from '@donext/shared';
+import type { ActionCard, ApiError, CardOption } from '@donext/shared';
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
-
-export interface CardNotice {
-  message: string;
-  showTodosLink: boolean;
-}
 
 export interface CardsController {
   items: ActionCard[] | null;
@@ -18,17 +13,12 @@ export interface CardsController {
 }
 
 /** Manages live Action Cards fetching, option confirmation, and dismissal for a signed-in user. */
-export function useCards(
-  userId: string | undefined,
-  onNotice?: (notice: CardNotice) => void,
-): CardsController {
+export function useCards(userId: string | undefined): CardsController {
   const [items, setItems] = useState<ActionCard[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busyCardId, setBusyCardId] = useState<string | null>(null);
   const [cardErrors, setCardErrors] = useState<Record<string, string>>({});
   const reqSeq = useRef(0);
-  const onNoticeRef = useRef(onNotice);
-  onNoticeRef.current = onNotice;
 
   const refresh = useCallback(() => {
     const seq = ++reqSeq.current;
@@ -86,21 +76,7 @@ export function useCards(
           const body = (await res.json().catch(() => null)) as ApiError | null;
           throw new Error(body?.error.message ?? `Request failed (${res.status}).`);
         }
-        const data = (await res.json()) as { addedTodos: Todo[] };
         setItems((prev) => (prev ? prev.filter((c) => c.id !== cardId) : prev));
-        if (data.addedTodos.length === 1) {
-          onNoticeRef.current?.({
-            message: `Added "${data.addedTodos[0]!.title}" to To-Dos.`,
-            showTodosLink: true,
-          });
-        } else if (data.addedTodos.length > 1) {
-          onNoticeRef.current?.({
-            message: `Added ${data.addedTodos.length} To-Dos.`,
-            showTodosLink: true,
-          });
-        } else {
-          onNoticeRef.current?.({ message: 'Card resolved.', showTodosLink: false });
-        }
         refresh();
       } catch (e) {
         setCardErrors((prev) => ({ ...prev, [cardId]: (e as Error).message }));
@@ -126,7 +102,6 @@ export function useCards(
           throw new Error(body?.error.message ?? `Request failed (${res.status}).`);
         }
         setItems((prev) => (prev ? prev.filter((c) => c.id !== cardId) : prev));
-        onNoticeRef.current?.({ message: 'Card dismissed.', showTodosLink: false });
         refresh();
       } catch (e) {
         setCardErrors((prev) => ({ ...prev, [cardId]: (e as Error).message }));

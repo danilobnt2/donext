@@ -7,11 +7,6 @@ import { useTodos } from './use-todos';
 
 type Route = 'home' | 'todos';
 
-interface AppNotice {
-  message: string;
-  action?: { label: string; onClick: () => void };
-}
-
 function routeFromPath(pathname: string): Route {
   return pathname === '/todos' ? 'todos' : 'home';
 }
@@ -20,33 +15,19 @@ export function App() {
   const [route, setRoute] = useState<Route>(() => routeFromPath(location.pathname));
   const [user, setUser] = useState<AuthUser | null | undefined>(undefined);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<AppNotice | null>(null);
   const [signingOut, setSigningOut] = useState(false);
 
   const navigate = useCallback((next: Route) => {
     const targetPath = next === 'todos' ? '/todos' : '/';
     if (location.pathname !== targetPath) history.pushState(null, '', targetPath);
     setRoute(next);
-    setNotice(null);
   }, []);
 
-  const cards = useCards(user?.id, (cardNotice) => {
-    setNotice(
-      cardNotice.showTodosLink
-        ? {
-            message: cardNotice.message,
-            action: { label: 'View To-Dos', onClick: () => navigate('todos') },
-          }
-        : { message: cardNotice.message },
-    );
-  });
+  const cards = useCards(user?.id);
   const todos = useTodos(user?.id, cards.refresh);
 
   useEffect(() => {
-    const onPopState = () => {
-      setRoute(routeFromPath(location.pathname));
-      setNotice(null);
-    };
+    const onPopState = () => setRoute(routeFromPath(location.pathname));
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
@@ -76,7 +57,6 @@ export function App() {
   async function onSignOut() {
     if (!user || signingOut) return;
     setSigningOut(true);
-    setNotice(null);
     await todos.disconnectAndClear();
     const res = await fetch('/api/v1/auth/logout', { method: 'POST' }).catch(() => null);
     const body = res?.ok
@@ -170,17 +150,6 @@ export function App() {
         </div>
         {(!user || route === 'todos') && <p class="lead">To-Dos are outcomes you want to reach.</p>}
       </header>
-
-      {user && notice && (
-        <div class="status-banner" role="status">
-          <span>{notice.message}</span>
-          {notice.action && (
-            <button type="button" class="link-btn" onClick={notice.action.onClick}>
-              {notice.action.label}
-            </button>
-          )}
-        </div>
-      )}
 
       {user === undefined && <p class="muted">Loading…</p>}
 

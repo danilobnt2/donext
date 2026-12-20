@@ -306,12 +306,9 @@ test('shows MCP-drafted Action Cards live on Home, applies atomically to To-Dos,
   await expect(card).toContainText('Renew passport before summer trip');
 
   await card.getByRole('button', { name: 'Add To-Do' }).click();
-  await expect(page.getByRole('status')).toContainText(
-    'Added "Renew passport before summer trip" to To-Dos.',
-  );
   await expect(page.getByText('All caught up')).toBeVisible();
 
-  await page.getByRole('button', { name: 'View To-Dos' }).click();
+  await page.getByRole('link', { name: 'To-Dos' }).click();
   await expect(page).toHaveURL(/\/todos$/);
   await expect(page.getByRole('listitem')).toHaveText([/Renew passport before summer trip/]);
 
