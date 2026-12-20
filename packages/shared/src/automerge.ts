@@ -18,8 +18,13 @@ const ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const STATES = new Set<string>(TODO_STATES);
 const nextUlid = monotonicFactory();
 
+/** Generates a monotonically ordered ULID for To-Dos and boards. */
+export function nextTodoId(now: number = Date.now()): string {
+  return nextUlid(now);
+}
+
 /** Creates a fresh, history-free Automerge board document with a new `docId`. */
-export function createBoard(docId: string = nextUlid()): {
+export function createBoard(docId: string = nextTodoId()): {
   docId: string;
   doc: Automerge.Doc<BoardDoc>;
 } {
@@ -30,7 +35,7 @@ export function createBoard(docId: string = nextUlid()): {
   return { docId, doc };
 }
 
-function toAutomergeTodo(todo: Todo): AutomergeTodo {
+export function toAutomergeTodo(todo: Todo): AutomergeTodo {
   return {
     id: new Automerge.ImmutableString(todo.id),
     title: new Automerge.ImmutableString(todo.title),
@@ -67,7 +72,7 @@ export function addTodo(
     return { ok: false, message: 'This board is full.' };
   }
   const todo: Todo = {
-    id: nextUlid(now),
+    id: nextTodoId(now),
     title: checked.title,
     state: 'new',
     createdAt: new Date(now).toISOString(),

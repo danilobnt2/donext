@@ -70,6 +70,58 @@ const defaultHandler: ExportedHandler<WorkerEnv> = {
       return Response.json(await env.USER_STORE.getByName(user.id).resetBoard());
     }
 
+    if (pathname === '/api/v1/cards') {
+      if (request.method !== 'GET') return methodNotAllowed('GET');
+      const user = await getAuthenticatedUser(request, env);
+      if (!user) return apiError(401, 'unauthorized', 'Sign in required.');
+      const cards = await env.USER_STORE.getByName(user.id).listCards('open');
+      return Response.json({ cards }, { headers: { 'Cache-Control': 'no-store' } });
+    }
+
+    const cardMatch = /^\/api\/v1\/cards\/([^/]+)\/(action|dismiss)$/.exec(pathname);
+    if (cardMatch) {
+      if (request.method !== 'POST') return methodNotAllowed('POST');
+      if (!isSameOrigin(request, url)) return new Response('Forbidden.', { status: 403 });
+      const user = await getAuthenticatedUser(request, env);
+      if (!user) return apiError(401, 'unauthorized', 'Sign in required.');
+
+      let cardId: string;
+      try {
+        cardId = decodeURIComponent(cardMatch[1]!);
+      } catch {
+        return apiError(400, 'bad_request', 'Invalid card id.');
+      }
+      const actionKind = cardMatch[2]!;
+      const store = env.USER_STORE.getByName(user.id);
+
+      if (actionKind === 'dismiss') {
+        const res = await store.dismissCard(cardId);
+        if (!res.ok) return cardErrorResponse(res.code, res.message);
+        return Response.json({ card: res.card }, { headers: { 'Cache-Control': 'no-store' } });
+      }
+
+      let body: unknown;
+      try {
+        body = await request.json();
+      } catch {
+        return apiError(400, 'bad_request', 'Expected JSON body.');
+      }
+      const optionId =
+        typeof body === 'object' &&
+        body !== null &&
+        typeof (body as { optionId?: unknown }).optionId === 'string'
+          ? (body as { optionId: string }).optionId
+          : '';
+      if (!optionId) return apiError(400, 'bad_request', 'optionId is required.');
+
+      const res = await store.actOnCard(cardId, optionId);
+      if (!res.ok) return cardErrorResponse(res.code, res.message);
+      return Response.json(
+        { card: res.card, addedTodos: res.addedTodos },
+        { headers: { 'Cache-Control': 'no-store' } },
+      );
+    }
+
     if (pathname === '/oauth/authorize' && env.OAUTH_PROVIDER) {
       const user = await getAuthenticatedUser(request, env);
       return handleOAuthAuthorize(request, url, env as OAuthWorkerEnv, user);
@@ -78,6 +130,14 @@ const defaultHandler: ExportedHandler<WorkerEnv> = {
     return apiError(404, 'not_found', 'No such endpoint.');
   },
 };
+
+function cardErrorResponse(
+  code: 'bad_request' | 'conflict' | 'not_found',
+  message: string,
+): Response {
+  const status = code === 'not_found' ? 404 : code === 'conflict' ? 409 : 400;
+  return apiError(status, code, message);
+}
 
 let cachedOrigin = '';
 let cachedProvider: OAuthProvider<WorkerEnv> | null = null;
