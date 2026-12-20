@@ -11,7 +11,7 @@ interface ActionCardItemProps {
 function describeMutation(mutation: CardMutation): string {
   switch (mutation.kind) {
     case 'add_todo':
-      return mutation.title;
+      return `Add To-Do: ${mutation.title}`;
   }
 }
 
@@ -48,9 +48,7 @@ export function ActionCardItem({
       {mutatingOptions.length === 1 && (
         <div class="mutation-preview">
           <span class="preview-label">
-            {mutatingOptions[0]!.mutations.length === 1
-              ? 'Will add To-Do'
-              : `Will add ${mutatingOptions[0]!.mutations.length} To-Dos`}
+            {mutatingOptions[0]!.mutations.length === 1 ? 'Proposed change' : 'Proposed changes'}
           </span>
           <ul class="preview-list">
             {mutatingOptions[0]!.mutations.map((m, i) => (
@@ -62,11 +60,11 @@ export function ActionCardItem({
 
       {mutatingOptions.length > 1 && (
         <div class="mutation-preview">
-          <span class="preview-label">Proposed board updates</span>
+          <span class="preview-label">Proposed changes</span>
           <ul class="preview-list">
             {mutatingOptions.map((opt) => (
               <li key={opt.id}>
-                <strong>{opt.label}:</strong> {opt.mutations.map(describeMutation).join(', ')}
+                <strong>{opt.label}:</strong> {opt.mutations.map(describeMutation).join('; ')}
               </li>
             ))}
           </ul>

@@ -302,8 +302,8 @@ test('shows MCP-drafted Action Cards live on Home, applies atomically to To-Dos,
   await expect(card).toHaveCount(1);
   await expect(card).toContainText('E2E Assistant');
   await expect(card).toContainText('Want to capture renewing your passport before the trip?');
-  await expect(card).toContainText('Will add To-Do');
-  await expect(card).toContainText('Renew passport before summer trip');
+  await expect(card).toContainText('Proposed change');
+  await expect(card).toContainText('Add To-Do: Renew passport before summer trip');
 
   await card.getByRole('button', { name: 'Add To-Do' }).click();
   await expect(page.getByText('All caught up')).toBeVisible();
