@@ -10,6 +10,16 @@ In-repo specifications live in [`specs/`](specs/README.md):
 
 They describe the overall intent and desired outcome, not fixed design decisions.
 
+## Architecture
+
+Everything runs on Cloudflare with strict per-user isolation:
+
+- **Frontend**: Preact + Vite app served as static assets by the Worker, with a local Automerge CRDT board persisted in IndexedDB and synced over WebSocket _(PWA shell + Web Push upcoming)_.
+- **Worker**: Single entry point authenticating requests (OIDC via `orben-auth`, kept isolated from MCP OAuth 2.1), routing to each user's Durable Object, hosting Remote MCP (`2026-07-28`) + OAuth 2.1 (CIMD + DCR) + `SEP-3415` Events, and serving `.ics` feeds.
+- **Durable Object (`UserStore`)**: One SQLite-backed Durable Object per user holding the canonical Automerge CRDT board, Action Cards, live WebSocket sync, and per-user Durable Object Alarms (`reconcileAlarm()` multiplexing with jitter and idempotency—no global cron).
+- **Unified MCP-first AI**: Both hosted `donext-coach` and self-hosted or external assistants (ChatGPT, Claude, Gemini, Grok) run on the same MCP (`2026-07-28`) + `SEP-3415` surface.
+- **D1** _(when needed)_: Minimal cross-user lookup tables (such as opaque `.ics` feed tokens and OAuth metadata), while personal data stays isolated in `UserStore`.
+
 ## Development
 
 Requires Node 22 and pnpm (`corepack enable`).
@@ -32,6 +42,8 @@ pnpm screenshots   # retakes the README screenshots into e2e/screenshots/
 | `specs`           | Product, UX, and architecture specifications                                                      |
 
 After changing `wrangler.jsonc`, run `pnpm --filter @donext/worker types` and commit `worker-configuration.d.ts`.
+
+README screenshots are retaken from `master` on every push by `.github/workflows/screenshots.yml` and published to the [`screenshots`](https://github.com/danilobnt2/donext/tree/screenshots) branch (never committed to `master`).
 
 ## Branching
 
