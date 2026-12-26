@@ -42,7 +42,12 @@ for (const [name, { deviceScaleFactor, ...viewport }] of Object.entries(VIEWPORT
     await page.goto(`/api/v1/auth/login?as=${SCREENSHOT_USER}&return_to=%2Ftodos`);
     await expect(page.getByRole('listitem')).toHaveCount(SAMPLE_TODOS.length);
     await page.evaluate(() => document.fonts.ready);
-    await page.screenshot({ path: `${OUT_DIR}${name}.png`, fullPage: true });
+    const fullHeight = await page.evaluate(() => document.documentElement.scrollHeight);
+    await page.setViewportSize({
+      width: viewport.width,
+      height: Math.max(viewport.height, fullHeight),
+    });
+    await page.screenshot({ path: `${OUT_DIR}${name}.png` });
     await context.close();
   });
 }
