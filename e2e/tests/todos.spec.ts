@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
 
 let userSeq = 0;
@@ -6,13 +7,111 @@ function nextUser(): string {
   return `e2e_${Date.now().toString(36)}_${++userSeq}`;
 }
 
-async function signIn(page: Page, user: string = nextUser()): Promise<string> {
-  await page.goto(`/api/v1/auth/login?as=${user}`);
+async function signIn(
+  page: Page,
+  user: string = nextUser(),
+  returnTo: '/' | '/todos' = '/todos',
+): Promise<string> {
+  await page.goto(`/api/v1/auth/login?as=${user}&return_to=${encodeURIComponent(returnTo)}`);
   await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();
   return user;
 }
 
-test('requires sign-in before showing the board and clears session on sign-out', async ({
+/** Authorizes a temporary MCP OAuth 2.1 client for the currently signed-in browser session. */
+async function getMcpAccessToken(page: Page, clientName: string): Promise<string> {
+  const origin = new URL(page.url()).origin;
+  const redirectUri = 'http://127.0.0.1:4321/callback';
+  const regRes = await page.request.post(`${origin}/oauth/register`, {
+    data: {
+      client_name: clientName,
+      redirect_uris: [redirectUri],
+      grant_types: ['authorization_code'],
+      response_types: ['code'],
+      token_endpoint_auth_method: 'none',
+    },
+  });
+  expect(regRes.status()).toBe(201);
+  const { client_id: clientId } = (await regRes.json()) as { client_id: string };
+
+  const verifier = randomBytes(32).toString('base64url');
+  const challenge = createHash('sha256').update(verifier).digest('base64url');
+  const scopes = ['todos:read', 'todos:write', 'cards:read', 'cards:write'];
+
+  const authUrl = `${origin}/oauth/authorize?${new URLSearchParams({
+    response_type: 'code',
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    code_challenge: challenge,
+    code_challenge_method: 'S256',
+    scope: scopes.join(' '),
+    resource: `${origin}/mcp`,
+    state: 'e2e',
+  })}`;
+  const consentRes = await page.request.get(authUrl);
+  expect(consentRes.status()).toBe(200);
+  const consentHtml = await consentRes.text();
+  const handle = /name="handle"\s+value="([^"]+)"/.exec(consentHtml)![1]!;
+
+  const form = new URLSearchParams({ handle, decision: 'approve' });
+  for (const s of scopes) form.append('scope', s);
+  const approveRes = await page.request.post(`${origin}/oauth/authorize`, {
+    headers: { Origin: origin, 'Content-Type': 'application/x-www-form-urlencoded' },
+    data: form.toString(),
+    maxRedirects: 0,
+  });
+  expect(approveRes.status()).toBe(302);
+  const code = new URL(approveRes.headers()['location']!).searchParams.get('code')!;
+
+  const tokenRes = await page.request.post(`${origin}/oauth/token`, {
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    data: new URLSearchParams({
+      grant_type: 'authorization_code',
+      code,
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      code_verifier: verifier,
+      resource: `${origin}/mcp`,
+    }).toString(),
+  });
+  expect(tokenRes.status()).toBe(200);
+  const { access_token } = (await tokenRes.json()) as { access_token: string };
+  return access_token;
+}
+
+async function callMcpTool(
+  page: Page,
+  accessToken: string,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<void> {
+  const origin = new URL(page.url()).origin;
+  const callRes = await page.request.post(`${origin}/mcp`, {
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      Accept: 'application/json, text/event-stream',
+      'Content-Type': 'application/json',
+      'MCP-Protocol-Version': '2026-07-28',
+      'Mcp-Method': 'tools/call',
+      'Mcp-Name': name,
+    },
+    data: {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: {
+        name,
+        arguments: args,
+        _meta: {
+          'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+          'io.modelcontextprotocol/clientCapabilities': {},
+        },
+      },
+    },
+  });
+  expect(callRes.status(), await callRes.text()).toBe(200);
+}
+
+test('requires sign-in before showing the app, navigates Home and To-Dos, and clears session on sign-out', async ({
   page,
 }) => {
   await page.goto('/');
@@ -23,6 +122,11 @@ test('requires sign-in before showing the board and clears session on sign-out',
 
   await signInLink.click();
   await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();
+  await expect(page.getByText('All caught up')).toBeVisible();
+  await expect(page.getByLabel('New To-Do')).toHaveCount(0);
+
+  await page.getByRole('link', { name: 'To-Dos' }).click();
+  await expect(page).toHaveURL(/\/todos$/);
   await expect(page.getByLabel('New To-Do')).toBeVisible();
 
   await page.getByRole('button', { name: 'Sign out' }).click();
@@ -173,4 +277,57 @@ test('keeps offline edits in IndexedDB across reloads and merges live across dev
   } finally {
     await peerContext.close();
   }
+});
+
+test('shows MCP-drafted Action Cards live on Home, applies atomically to To-Dos, and supports dismiss', async ({
+  page,
+}) => {
+  await signIn(page, nextUser(), '/');
+  await expect(page.getByText('All caught up')).toBeVisible();
+
+  const token = await getMcpAccessToken(page, 'E2E Assistant');
+  await callMcpTool(page, token, 'draft_card', {
+    message: 'Want to capture renewing your passport before the trip?',
+    options: [
+      {
+        id: 'add_passport',
+        label: 'Add To-Do',
+        mutations: [{ kind: 'add_todo', title: 'Renew passport before summer trip' }],
+      },
+      { id: 'skip', label: 'Not now' },
+    ],
+  });
+
+  const card = page.locator('article.card');
+  await expect(card).toHaveCount(1);
+  await expect(card).toContainText('E2E Assistant');
+  await expect(card).toContainText('Want to capture renewing your passport before the trip?');
+  await expect(card).toContainText('Proposed change');
+  await expect(card).toContainText('Add To-Do: Renew passport before summer trip');
+
+  await card.getByRole('button', { name: 'Add To-Do' }).click();
+  await expect(page.getByText('All caught up')).toBeVisible();
+
+  await page.getByRole('link', { name: 'To-Dos' }).click();
+  await expect(page).toHaveURL(/\/todos$/);
+  await expect(page.getByRole('listitem')).toHaveText([/Renew passport before summer trip/]);
+
+  await page.getByRole('link', { name: /Home/ }).click();
+  await expect(page).toHaveURL(/\/$/);
+
+  await callMcpTool(page, token, 'draft_card', {
+    message: 'Unwanted suggestion',
+    options: [
+      {
+        label: 'Add anyway',
+        mutations: [{ kind: 'add_todo', title: 'Should not be added' }],
+      },
+    ],
+  });
+  await expect(card).toHaveCount(1);
+  await card.getByRole('button', { name: 'Dismiss' }).click();
+  await expect(page.getByText('All caught up')).toBeVisible();
+
+  await page.getByRole('link', { name: 'To-Dos' }).click();
+  await expect(page.getByRole('listitem')).toHaveText([/Renew passport before summer trip/]);
 });

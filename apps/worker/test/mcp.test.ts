@@ -1,9 +1,11 @@
 import * as Automerge from '@automerge/automerge';
 import {
+  CARD_LIMIT,
   decodeFrame,
   encodeFrame,
   listTodos,
   TITLE_MAX_LENGTH,
+  type ActionCard,
   type BoardDoc,
   type Todo,
 } from '@donext/shared';
@@ -20,6 +22,7 @@ import worker from '../src/index';
 const BASE = 'http://localhost:8787';
 const MCP_URL = `${BASE}/mcp`;
 const REDIRECT_URI = 'http://127.0.0.1:4321/callback';
+const ALL_SCOPES = ['todos:read', 'todos:write', 'cards:read', 'cards:write'];
 
 let seq = 0;
 const nextAlias = (prefix = 'mcp') => `${prefix}${++seq}`;
@@ -54,6 +57,7 @@ async function registerClient(name = 'Test Client') {
 async function authorize(opts: {
   alias: string;
   clientId?: string;
+  clientName?: string;
   approvedScopes?: string[];
   decision?: 'approve' | 'deny';
   redirectUri?: string;
@@ -65,7 +69,7 @@ async function authorize(opts: {
   const origin = opts.origin ?? BASE;
   const redirectUri = opts.redirectUri ?? REDIRECT_URI;
   const doFetch = opts.fetcher ?? ((req: Request) => SELF.fetch(req));
-  const clientId = opts.clientId ?? (await registerClient());
+  const clientId = opts.clientId ?? (await registerClient(opts.clientName));
   const sessionCookie =
     opts.sessionCookie ??
     cookiesFrom(
@@ -79,7 +83,7 @@ async function authorize(opts: {
     redirect_uri: redirectUri,
     code_challenge: challenge,
     code_challenge_method: 'S256',
-    scope: 'todos:read todos:write',
+    scope: ALL_SCOPES.join(' '),
     resource: `${origin}/mcp`,
     state: 'st1',
   })}`;
@@ -92,7 +96,7 @@ async function authorize(opts: {
   const handle = /name="handle"\s+value="([^"]+)"/.exec(consentHtml)![1]!;
 
   const form = new URLSearchParams({ handle, decision: opts.decision ?? 'approve' });
-  for (const s of opts.approvedScopes ?? ['todos:read', 'todos:write']) form.append('scope', s);
+  for (const s of opts.approvedScopes ?? ALL_SCOPES) form.append('scope', s);
 
   const postRes = await doFetch(
     new Request(`${origin}/oauth/authorize`, {
@@ -297,6 +301,8 @@ describe('MCP OAuth 2.1 and To-Do tools', () => {
     expect(client.getProtocolEra()).toBe('modern');
     expect((await client.listTools()).tools.map((t) => t.name).sort()).toEqual([
       'add_todo',
+      'draft_card',
+      'list_cards',
       'list_todos',
     ]);
 
@@ -355,6 +361,182 @@ describe('MCP OAuth 2.1 and To-Do tools', () => {
     expect((err as InsufficientScopeError).resourceMetadataUrl?.href).toBe(
       `${BASE}/.well-known/oauth-protected-resource/mcp`,
     );
+
+    const cardErr = await roClient
+      .callTool({
+        name: 'draft_card',
+        arguments: { message: 'Blocked card', options: [{ label: 'Ok' }] },
+      })
+      .catch((e: unknown) => e);
+    expect(cardErr).toBeInstanceOf(InsufficientScopeError);
+    expect((cardErr as InsufficientScopeError).requiredScope).toBe('cards:write');
     await roClient.close();
+  });
+
+  it('drafts Action Cards via MCP, enforces dedupe & cap, notifies WS, and applies/dismisses atomically via REST', async () => {
+    const { accessToken, sessionCookie } = await authorize({
+      alias: nextAlias('cards'),
+      clientName: 'Claude Companion',
+    });
+
+    const ws = (
+      await SELF.fetch(`${BASE}/api/v1/sync`, {
+        headers: { Upgrade: 'websocket', Cookie: sessionCookie },
+      })
+    ).webSocket!;
+    ws.accept();
+    let docId = '';
+    let doc: Automerge.Doc<BoardDoc> | null = null;
+    let syncState = Automerge.initSyncState();
+    let cardNotifications = 0;
+    const waiters: Array<() => void> = [];
+    const waitFor = async (pred: () => boolean) => {
+      while (!pred()) await new Promise<void>((r) => waiters.push(r));
+    };
+    ws.addEventListener('message', (e) => {
+      void (async () => {
+        const frame = decodeFrame(
+          new Uint8Array(e.data instanceof Blob ? await e.data.arrayBuffer() : e.data),
+        );
+        if (!frame) return;
+        if (frame.kind === 'cards') {
+          cardNotifications++;
+          for (const w of waiters.splice(0)) w();
+          return;
+        }
+        if (frame.kind === 'reset') {
+          docId = frame.docId;
+          doc = Automerge.load<BoardDoc>(frame.data);
+          syncState = Automerge.initSyncState();
+        } else if (doc && frame.docId === docId) {
+          [doc, syncState] = Automerge.receiveSyncMessage(doc, syncState, frame.data);
+        }
+        const [next, msg] = Automerge.generateSyncMessage(doc!, syncState);
+        syncState = next;
+        if (msg) ws.send(encodeFrame('sync', docId, msg));
+        for (const w of waiters.splice(0)) w();
+      })();
+    });
+    ws.send(encodeFrame('sync', ''));
+    await waitFor(() => doc !== null);
+
+    const client = await connectMcp(accessToken);
+
+    // Draft a card with a dedupeKey and then supersede it with an updated draft.
+    const first = await client.callTool({
+      name: 'draft_card',
+      arguments: {
+        message: 'Old check-in',
+        dedupeKey: 'birthday_plan',
+        options: [{ label: 'Got it' }],
+      },
+    });
+    expect(first.isError).not.toBe(true);
+
+    const drafted = await client.callTool({
+      name: 'draft_card',
+      arguments: {
+        message: 'Ready to split dad’s birthday dinner into two concrete outcomes?',
+        dedupeKey: 'birthday_plan',
+        options: [
+          {
+            id: 'apply_both',
+            label: 'Add both To-Dos',
+            mutations: [
+              { kind: 'add_todo', title: 'Shortlist 3 dinner venues' },
+              { kind: 'add_todo', title: 'Confirm guest list' },
+            ],
+          },
+          { id: 'skip', label: 'Not now' },
+        ],
+      },
+    });
+    const card = (drafted.structuredContent as { card: ActionCard }).card;
+    expect(card.actor).toBe('Claude Companion');
+    expect(card.sequence).toBe('predetermined');
+    expect(card.status).toBe('open');
+    await waitFor(() => cardNotifications >= 2);
+
+    const listedMcp = await client.callTool({ name: 'list_cards', arguments: {} });
+    const mcpCards = (listedMcp.structuredContent as { cards: ActionCard[] }).cards;
+    expect(mcpCards.map((c) => c.id)).toEqual([card.id]);
+
+    const listedRest = await SELF.fetch(`${BASE}/api/v1/cards`, {
+      headers: { Cookie: sessionCookie },
+    });
+    expect(listedRest.status).toBe(200);
+    expect(((await listedRest.json()) as { cards: ActionCard[] }).cards.map((c) => c.id)).toEqual([
+      card.id,
+    ]);
+
+    // Cross-origin POSTs must be rejected.
+    const crossOrigin = await SELF.fetch(`${BASE}/api/v1/cards/${card.id}/dismiss`, {
+      method: 'POST',
+      headers: { Cookie: sessionCookie, Origin: 'https://evil.example' },
+    });
+    expect(crossOrigin.status).toBe(403);
+
+    // Confirming executes both add_todo mutations atomically and syncs to WebSocket.
+    const beforeNotes = cardNotifications;
+    const applyRes = await SELF.fetch(`${BASE}/api/v1/cards/${card.id}/action`, {
+      method: 'POST',
+      headers: {
+        Cookie: sessionCookie,
+        Origin: BASE,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ optionId: 'apply_both' }),
+    });
+    expect(applyRes.status).toBe(200);
+    const appliedBody = (await applyRes.json()) as { card: ActionCard; addedTodos: Todo[] };
+    expect(appliedBody.card.status).toBe('applied');
+    expect(appliedBody.addedTodos.map((t) => t.title)).toEqual([
+      'Shortlist 3 dinner venues',
+      'Confirm guest list',
+    ]);
+    await waitFor(() => cardNotifications > beforeNotes);
+    await waitFor(() => listTodos(doc!).length === 2);
+
+    // Re-applying an already-closed card returns 409 Conflict.
+    const dupApply = await SELF.fetch(`${BASE}/api/v1/cards/${card.id}/action`, {
+      method: 'POST',
+      headers: {
+        Cookie: sessionCookie,
+        Origin: BASE,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ optionId: 'apply_both' }),
+    });
+    expect(dupApply.status).toBe(409);
+
+    // Drafting more than CARD_LIMIT cards automatically expires the oldest ones.
+    const ids: string[] = [];
+    for (let i = 0; i < CARD_LIMIT + 2; i++) {
+      const res = await client.callTool({
+        name: 'draft_card',
+        arguments: { message: `Card ${i}`, options: [{ label: 'Ack' }] },
+      });
+      ids.push((res.structuredContent as { card: ActionCard }).card.id);
+    }
+    const capped = (
+      (await client.callTool({ name: 'list_cards', arguments: {} })).structuredContent as {
+        cards: ActionCard[];
+      }
+    ).cards;
+    expect(capped).toHaveLength(CARD_LIMIT);
+    expect(capped.map((c) => c.id)).not.toContain(ids[0]);
+    expect(capped.map((c) => c.id)).not.toContain(ids[1]);
+
+    // Dismissing an open card closes it without adding To-Dos.
+    const dismissRes = await SELF.fetch(`${BASE}/api/v1/cards/${ids[ids.length - 1]}/dismiss`, {
+      method: 'POST',
+      headers: { Cookie: sessionCookie, Origin: BASE },
+    });
+    expect(dismissRes.status).toBe(200);
+    expect(((await dismissRes.json()) as { card: ActionCard }).card.status).toBe('dismissed');
+    expect(listTodos(doc!)).toHaveLength(2);
+
+    await client.close();
+    ws.close(1000);
   });
 });

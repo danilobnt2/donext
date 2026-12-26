@@ -128,12 +128,14 @@ async function handleAuthorizePost(
   const approved = await oauth.approveConsent(request, handle, {
     scope: Array.from(new Set(selectedScopes)),
   });
+  const client = await oauth.lookupClient(approved.request.clientId).catch(() => null);
+  const actor = client?.clientName?.trim() || approved.request.clientId;
   const { redirectTo } = await oauth.completeAuthorization({
     request: approved.request,
     userId: encodeURIComponent(user.id),
     metadata: { email: user.email, name: user.name },
     scope: approved.request.scope,
-    props: { userId: user.id } satisfies McpAuthProps,
+    props: { userId: user.id, actor } satisfies McpAuthProps,
   });
   approved.headers.set('Location', redirectTo);
   return new Response(null, { status: 302, headers: approved.headers });

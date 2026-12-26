@@ -11,6 +11,14 @@ const SCOPE_COPY: Record<string, { label: string; detail: string }> = {
     label: 'Add new To-Dos',
     detail: 'Create new To-Dos on your Do Next board.',
   },
+  'cards:read': {
+    label: 'Read your Action Cards',
+    detail: 'View open Action Cards on your Do Next Home screen.',
+  },
+  'cards:write': {
+    label: 'Draft Action Cards',
+    detail: 'Propose Action Cards on your Home screen for you to confirm or dismiss.',
+  },
   offline_access: {
     label: 'Stay connected',
     detail: 'Refresh access automatically without signing in again.',

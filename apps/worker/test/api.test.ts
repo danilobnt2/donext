@@ -119,6 +119,19 @@ describe('Worker authentication, sync and gatekeeper', () => {
     expect((await SELF.fetch('http://example.com/api/v1/board', { method: 'DELETE' })).status).toBe(
       401,
     );
+    expect((await SELF.fetch('http://example.com/api/v1/cards')).status).toBe(401);
+    expect(
+      (
+        await SELF.fetch('http://example.com/api/v1/cards/c1/action', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ optionId: 'opt_1' }),
+        })
+      ).status,
+    ).toBe(401);
+    expect(
+      (await SELF.fetch('http://example.com/api/v1/cards/c1/dismiss', { method: 'POST' })).status,
+    ).toBe(401);
   });
 
   it('completes OIDC + PKCE sign-in, signs session cookies, and clears them on logout', async () => {

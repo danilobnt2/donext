@@ -49,6 +49,8 @@ Every option or round submission maps to one of three deterministic effect kinds
 - **Dynamic open-response card**: _"What's on your mind right now with no clear follow-up?"_ → expands if needed for 1+ follow-up rounds, then resolves to a single `Apply` (`mutate`) confirmation and closes.
 
 > **Rollout phasing:** The initial implementation slice validates single-round predetermined `single_choice` + `mutate` cards end to end before layering on `multi_choice`, `open_text`, dynamic expandable threads, and `open_flow`.
+>
+> **Upcoming polish (mutation feedback):** Once a shared app-wide toast system is introduced, applying a card option that mutates off-screen board state (such as adding a To-Do while on Home) should surface a lightweight, auto-dismissing floating toast (with a quick jump-to-board or Undo action) so confirmed mutations feel clearly distinct from dismissals without shifting the card stack.
 
 ### Dual Purpose of Action Cards
 
